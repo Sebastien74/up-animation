@@ -20,7 +20,6 @@ const path = require('path');
 const glob = require('glob');
 
 const CssMinimizerPlugin = require('css-minimizer-webpack-plugin');
-const {CleanWebpackPlugin} = require('clean-webpack-plugin');
 const {PurgeCSSPlugin} = require('purgecss-webpack-plugin');
 
 function safeList() {
@@ -163,9 +162,7 @@ Encore.setOutputPath('public/build/vendor')
                 reuseExistingChunk: true,
             }
         };
-    })
-    .addPlugin(new CleanWebpackPlugin())
-    .enableSingleRuntimeChunk()
+    })    .enableSingleRuntimeChunk()
     .enableSassLoader()
     .autoProvidejQuery();
 
@@ -287,9 +284,7 @@ Encore.setOutputPath('public/build/front/default')
                 priority: 20,
             },
         };
-    })
-    .addPlugin(new CleanWebpackPlugin())
-    .addPlugin(new PurgeCSSPlugin({
+    })    .addPlugin(new PurgeCSSPlugin({
         paths: [
             ...glob.sync(`${path.join(__dirname, 'templates')}/**/*.html.twig`, {nodir: true}),
             ...glob.sync(`${path.join(__dirname, 'assets/js')}/**/*.js`, {nodir: true}),
@@ -379,9 +374,7 @@ Encore.setOutputPath('public/build/gdpr')
                 priority: -10,
             }
         };
-    })
-    .addPlugin(new CleanWebpackPlugin())
-    .enableSingleRuntimeChunk()
+    })    .enableSingleRuntimeChunk()
     .enableSassLoader();
 
 if (enableNotification) {
@@ -491,9 +484,7 @@ Encore.setOutputPath('public/build/admin')
                 priority: -10,
             }
         };
-    })
-    .addPlugin(new CleanWebpackPlugin())
-    .enableSingleRuntimeChunk()
+    })    .enableSingleRuntimeChunk()
     .enableSassLoader()
     .addAliases({
         jquery: path.resolve(__dirname, 'node_modules/jquery')
@@ -577,9 +568,7 @@ Encore.setOutputPath('public/build/security')
                 priority: -10,
             }
         };
-    })
-    .addPlugin(new CleanWebpackPlugin())
-    .addPlugin(new PurgeCSSPlugin({
+    })    .addPlugin(new PurgeCSSPlugin({
         paths: [
             ...glob.sync(`${path.join(__dirname, 'templates/security')}/**/*.html.twig`, {nodir: true}),
             ...glob.sync(`${path.join(__dirname, 'assets/js/security')}/**/*.js`, {nodir: true}),
