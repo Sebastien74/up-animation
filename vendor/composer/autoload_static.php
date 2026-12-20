@@ -63,6 +63,7 @@ class ComposerStaticInitb6f039734207b56291bf391c5da7ade3
         'T' =>
         array (
             'Twig\\Extra\\TwigExtraBundle\\' => 27,
+            'Twig\\Extra\\String\\' => 18,
             'Twig\\Extra\\Markdown\\' => 20,
             'Twig\\Extra\\Intl\\' => 16,
             'Twig\\Extra\\Inky\\' => 16,
@@ -317,6 +318,10 @@ class ComposerStaticInitb6f039734207b56291bf391c5da7ade3
         'Twig\\Extra\\TwigExtraBundle\\' =>
         array (
             0 => __DIR__ . '/..' . '/twig/extra-bundle',
+        ),
+        'Twig\\Extra\\String\\' =>
+        array (
+            0 => __DIR__ . '/..' . '/twig/string-extra',
         ),
         'Twig\\Extra\\Markdown\\' =>
         array (
@@ -12613,6 +12618,7 @@ class ComposerStaticInitb6f039734207b56291bf391c5da7ade3
         'Twig\\Extra\\Markdown\\MarkdownInterface' => __DIR__ . '/..' . '/twig/markdown-extra/MarkdownInterface.php',
         'Twig\\Extra\\Markdown\\MarkdownRuntime' => __DIR__ . '/..' . '/twig/markdown-extra/MarkdownRuntime.php',
         'Twig\\Extra\\Markdown\\MichelfMarkdown' => __DIR__ . '/..' . '/twig/markdown-extra/MichelfMarkdown.php',
+        'Twig\\Extra\\String\\StringExtension' => __DIR__ . '/..' . '/twig/string-extra/StringExtension.php',
         'Twig\\Extra\\TwigExtraBundle\\DependencyInjection\\Compiler\\MissingExtensionSuggestorPass' => __DIR__ . '/..' . '/twig/extra-bundle/DependencyInjection/Compiler/MissingExtensionSuggestorPass.php',
         'Twig\\Extra\\TwigExtraBundle\\DependencyInjection\\Configuration' => __DIR__ . '/..' . '/twig/extra-bundle/DependencyInjection/Configuration.php',
         'Twig\\Extra\\TwigExtraBundle\\DependencyInjection\\TwigExtraExtension' => __DIR__ . '/..' . '/twig/extra-bundle/DependencyInjection/TwigExtraExtension.php',
