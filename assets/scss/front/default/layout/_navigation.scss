@@ -271,10 +271,16 @@ body.menu-open {
                 color: $secondary !important;
             }
 
-            &:hover,
-            &.active {
+            &:hover {
                 background-color: transparentize($primary, .9) !important;
                 box-shadow: inset 0 0 0 1px transparentize($primary, .78) !important;
+            }
+
+            // Bootstrap paints .btn.active with its own active border color.
+            &.active {
+                background-color: transparentize($primary, .9) !important;
+                box-shadow: none !important;
+                border-color: transparent !important;
             }
         }
 
