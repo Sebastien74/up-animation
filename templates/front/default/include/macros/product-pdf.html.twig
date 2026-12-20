@@ -2,7 +2,7 @@
 {%- macro url(entity, asAgency) -%}
     {%- if not asAgency -%}
         {%- set external = entity.entity is defined and entity.entity and entity.entity.pdfUrl is defined ? entity.entity.pdfUrl : null -%}
-        {%- if external -%}
+        {%- if external and (external starts with 'https://' or external starts with 'http://') -%}
             {{- external -}}
         {%- else -%}
             {%- set mediaPdf = null -%}
