@@ -43,20 +43,23 @@ final class LocationTokenSubscriber implements EventSubscriberInterface
         }
 
         $request = $event->getRequest();
-        if (!in_array($request->attributes->get('_route'), self::ROUTES, true)) {
-            return;
-        }
-
         $response = $event->getResponse();
         $content = $response->getContent();
         if (!is_string($content)) {
             return;
         }
 
+        $isLocalisedRoute = in_array($request->attributes->get('_route'), self::ROUTES, true);
         $location = $request->attributes->get('location');
-        $hasLocation = is_string($location) && '' !== $location;
-        $hasToken = str_contains($content, LocationTokenService::TOKEN);
+        $hasLocation = $isLocalisedRoute && is_string($location) && '' !== $location;
+        $hasToken = str_contains($content, LocationTokenService::TOKEN)
+            || str_contains($content, LocationTokenService::TOKEN_CITIES);
         if (!$hasLocation && !$hasToken) {
+            return;
+        }
+
+        // Off localised routes the token is stripped: listing pages embed product titles in their JSON-LD.
+        if (!$isLocalisedRoute && !str_contains((string) $response->headers->get('Content-Type'), 'html')) {
             return;
         }
 

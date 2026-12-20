@@ -46,6 +46,13 @@
             line-height: 1.2;
         }
 
+        .body .location-coverage {
+            margin-top: 1rem;
+            margin-bottom: 0;
+            font-size: 16px;
+            opacity: .85;
+        }
+
         &.have-features {
             .media-content {
                 margin-bottom: -5rem;

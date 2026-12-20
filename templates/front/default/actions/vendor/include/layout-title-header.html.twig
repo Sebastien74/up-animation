@@ -1,5 +1,7 @@
 {%- trans_default_domain 'front_default' -%}
 
+{%- import 'front/'~websiteTemplate~'/include/macros/product-pdf.html.twig' as productPdf -%}
+
 {%- if entity.intl.title -%}
     {%- set pageTitle = entity.intl.title is defined ? entity.intl.title : (pageTitle is defined ? pageTitle : null) -%}
     {#- Localisation du H1 pour les fiches produit catalog (hors agences) : %location% substitué au rendu.
@@ -7,6 +9,12 @@
     {%- if pageTitle and entity.asAgency is defined and not entity.asAgency -%}
         {%- set pageTitle = pageTitle~' %location%' -%}
     {%- endif -%}
+    {#- asAgency only exists on catalog products. -#}
+    {%- set isCatalogProduct = entity.asAgency is defined -%}
+    {%- set printUrl = isCatalogProduct ? (productPdf.url(entity, entity.asAgency is defined and entity.asAgency)|trim ?: null) : null -%}
+    {#- Served-cities token renders empty outside a location context. -#}
+    {%- set headerBody = entity.intl.introduction -%}
+    {%- set headerBody = isCatalogProduct and not entity.asAgency ? headerBody~'%location_cities%' : headerBody -%}
     {%- include 'front/'~websiteTemplate~'/blocks/title-header/default.html.twig' with {
         block: entity,
         customMedia: entity.mainMediaInHeader ? entity.headerMedia : null,
@@ -14,8 +22,9 @@
         page: page,
         pageTitle: pageTitle,
         intl: entity.intl,
-        body: entity.intl.introduction,
+        body: headerBody,
         titleForce: 1,
+        printUrl: printUrl,
         template: websiteTemplate,
         interfaceName: interfaceName,
         thumbConfiguration: thumbConfigurationHeader

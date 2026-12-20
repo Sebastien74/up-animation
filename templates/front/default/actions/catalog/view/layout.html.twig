@@ -1,8 +1,12 @@
 {%- trans_default_domain 'front_default' -%}
 
+{%- import 'front/'~websiteTemplate~'/include/macros/product-pdf.html.twig' as productPdf -%}
+
 {%- set blockType = block.blockType is defined and block.blockType ? block.blockType.slug : null -%}
 {%- set catalogSlug = entity.catalog.slug is defined ? entity.catalog.slug : null -%}
 {%- set asAgency = entity.asAgency -%}
+{#- %location% is replaced at render time by LocationTokenSubscriber. -#}
+{%- set hasLocation = app.request.attributes.get('location') is not empty -%}
 
 {%- if blockType == 'layout-title-header' -%}
 
@@ -51,7 +55,7 @@
         } -%}
     {%- endif -%}
     {%- set content = 'agencies' != catalogSlug ? entity.intl.introduction : null -%}
-    {%- set printUrl = not asAgency and entity.urlCode is defined and entity.urlCode ? path('front_catalogproduct_print', {url: entity.urlCode}) : null -%}
+    {%- set printUrl = productPdf.url(entity, asAgency)|trim ?: null -%}
 
     {%- include 'front/'~websiteTemplate~'/blocks/title-header/default.html.twig' with {
         block: entity,
@@ -399,7 +403,15 @@
 
     <div class="layout-agency-animations-events row">
         <div class="col-xl-8 px-0">
-            <h2 class="title text-uppercase mb-lg-0">{{ "Découvrez nos animations<br> <span>séminaire, team building & soirée d'entreprise à %city%</span>"|trans({'%city%': entity.city ?: ''})|raw }}</h2>
+            <h2 class="title text-uppercase mb-lg-0">
+                {%- if entity.city -%}
+                    {{ "Découvrez nos animations<br> <span>séminaire, team building & soirée d'entreprise à %city%</span>"|trans({'%city%': entity.city})|raw }}
+                {%- elseif hasLocation -%}
+                    {{ "Découvrez nos animations<br> <span>séminaire, team building & soirée d'entreprise %location%</span>"|raw }}
+                {%- else -%}
+                    {{ "Découvrez nos animations<br> <span>séminaire, team building & soirée d'entreprise</span>"|trans|raw }}
+                {%- endif -%}
+            </h2>
         </div>
         {{ render_esi(controller('App\\Controller\\Front\\Action\\CatalogController::teaser', {
             filter: 'agencies-animations-events',
@@ -430,6 +442,8 @@
                     {{ entity.intl.advendisingTitle|unescape|raw }}
                 {%- elseif entity.city -%}
                     {{ "Pourquoi animer son événement<br> <span>professionnel à %city%&nbsp;?</span>"|trans({'%city%': entity.city ?: ''})|raw }}
+                {%- elseif hasLocation -%}
+                    {{ "Pourquoi animer son événement<br> <span>professionnel %location%&nbsp;?</span>"|raw }}
                 {%- else -%}
                     {{ "Pourquoi animer son événement<br> <span>professionnel avec Up Animation&nbsp;?</span>"|trans({'%city%': entity.city ?: ''})|raw }}
                 {%- endif -%}
