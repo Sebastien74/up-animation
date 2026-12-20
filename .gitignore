@@ -2,6 +2,10 @@
 .agents/
 .claude/
 
+/LOCALISATION.md
+/RESPONSIVE.md
+/watermarks-remover.md
+
 .idea/
 .idea/workspace.xml
 /nbproject/
