@@ -16,23 +16,30 @@ use Symfony\Component\EventDispatcher\EventSubscriberInterface;
 use Symfony\Component\HttpFoundation\Exception\JsonException;
 use Symfony\Component\HttpFoundation\Request;
 use Symfony\Component\HttpFoundation\Response;
+use Symfony\Component\HttpFoundation\StreamedResponse;
+use Symfony\Component\HttpKernel\Event\ControllerArgumentsEvent;
 use Symfony\Component\HttpKernel\Event\ControllerEvent;
 use Symfony\Component\HttpKernel\Event\ExceptionEvent;
 use Symfony\Component\HttpKernel\Event\RequestEvent;
 use Symfony\Component\HttpKernel\Event\ResponseEvent;
 use Symfony\Component\HttpKernel\Event\ViewEvent;
+use Symfony\Component\HttpKernel\Exception\BadRequestHttpException;
 use Symfony\Component\HttpKernel\Exception\MethodNotAllowedHttpException;
 use Symfony\Component\HttpKernel\Exception\NotFoundHttpException;
 use Symfony\Component\HttpKernel\Exception\UnprocessableEntityHttpException;
 use Symfony\Contracts\Service\ServiceSubscriberInterface;
-use Symfony\UX\LiveComponent\Attribute\AsLiveComponent;
 use Symfony\UX\LiveComponent\Attribute\LiveArg;
 use Symfony\UX\LiveComponent\LiveComponentHydrator;
+use Symfony\UX\LiveComponent\LiveResponse;
 use Symfony\UX\LiveComponent\Metadata\LiveComponentMetadataFactory;
+use Symfony\UX\LiveComponent\Util\LiveControllerAttributesCreator;
+use Symfony\UX\TwigComponent\ComponentAttributes;
 use Symfony\UX\TwigComponent\ComponentFactory;
 use Symfony\UX\TwigComponent\ComponentMetadata;
 use Symfony\UX\TwigComponent\ComponentRenderer;
 use Symfony\UX\TwigComponent\MountedComponent;
+use Twig\Environment;
+use Twig\Runtime\EscaperRuntime;
 
 /**
  * @author Kevin Bond <kevinbond@gmail.com>
@@ -42,13 +49,32 @@ use Symfony\UX\TwigComponent\MountedComponent;
  */
 class LiveComponentSubscriber implements EventSubscriberInterface, ServiceSubscriberInterface
 {
+    /**
+     * Set on the request once it is known to be a live component request.
+     */
+    public const LIVE_REQUEST_ATTRIBUTE = '_live_request';
+
     private const HTML_CONTENT_TYPE = 'application/vnd.live-component+html';
     private const REDIRECT_HEADER = 'X-Live-Redirect';
+    private const HTML_LENGTH_HEADER = 'X-Live-Html-Length';
+    private const DOWNLOAD_FILENAME_HEADER = 'X-Live-Download-Filename';
+    private const DOWNLOAD_TYPE_HEADER = 'X-Live-Download-Type';
+    private const DOWNLOAD_URL_HEADER = 'X-Live-Download-Url';
+    private const REMOVE_HEADER = 'X-Live-Remove';
+    private const NO_RENDER_HEADER = 'X-Live-No-Render';
+
+    /**
+     * The mounted components whose controller is called, once all its controller attributes are checked.
+     *
+     * @var \WeakMap<MountedComponent, true>
+     */
+    private \WeakMap $calledControllers;
 
     public function __construct(
         private ContainerInterface $container,
         private bool $testMode = false,
     ) {
+        $this->calledControllers = new \WeakMap();
     }
 
     public static function getSubscribedServices(): array
@@ -58,6 +84,8 @@ class LiveComponentSubscriber implements EventSubscriberInterface, ServiceSubscr
             ComponentFactory::class,
             LiveComponentHydrator::class,
             LiveComponentMetadataFactory::class,
+            LiveControllerAttributesCreator::class,
+            Environment::class,
         ];
     }
 
@@ -68,6 +96,8 @@ class LiveComponentSubscriber implements EventSubscriberInterface, ServiceSubscr
         if (!$this->isLiveComponentRequest($request)) {
             return;
         }
+
+        $request->attributes->set(self::LIVE_REQUEST_ATTRIBUTE, true);
 
         if ($request->attributes->has('_controller')) {
             return;
@@ -86,11 +116,27 @@ class LiveComponentSubscriber implements EventSubscriberInterface, ServiceSubscr
             throw new NotFoundHttpException(\sprintf('Component "%s" not found.', $componentName), $e);
         }
 
+        // metadataFor() also accepts class names, but URLs must use the name of the component
+        if ($metadata->getName() !== $componentName) {
+            throw new NotFoundHttpException(\sprintf('Component "%s" not found.', $componentName));
+        }
+
         if (!$metadata->get('live', false)) {
             throw new NotFoundHttpException(\sprintf('"%s" (%s) is not a Live Component.', $metadata->getClass(), $componentName));
         }
 
+        $route = $metadata->get('route', 'ux_live_component');
+
+        if ($route !== ($request->attributes->get('_canonical_route') ?? $request->attributes->get('_route'))) {
+            throw new NotFoundHttpException(\sprintf('Component "%s" is only served by route "%s".', $componentName, $route));
+        }
+
         if ('get' === $action) {
+            // "get" is the default value of the route: written in the URL, it would make a second URL for the component
+            if (str_ends_with(rawurldecode($request->getPathInfo()), '/'.$componentName.'/get')) {
+                throw new NotFoundHttpException(\sprintf('Component "%s" not found.', $componentName));
+            }
+
             $defaultAction = trim($metadata->get('default_action', '__invoke'), '()');
 
             // set default controller for "default" action
@@ -148,7 +194,7 @@ class LiveComponentSubscriber implements EventSubscriberInterface, ServiceSubscr
             throw new \RuntimeException('Not a valid live component.');
         }
 
-        if (!$request->attributes->get('_component_default_action', false) && !AsLiveComponent::isActionAllowed($component, $action)) {
+        if (!$request->attributes->get('_component_default_action', false) && !$this->container->get(LiveComponentMetadataFactory::class)->isActionAllowed($component, $action)) {
             throw new NotFoundHttpException(\sprintf('The action "%s" either doesn\'t exist or is not allowed in "%s". Make sure it exist and has the LiveAction attribute above it.', $action, $component::class));
         }
 
@@ -157,10 +203,12 @@ class LiveComponentSubscriber implements EventSubscriberInterface, ServiceSubscr
 
         /**
          * $requestMethod 'post' allows POST requests only
-         * $requestMethod 'get' allows GET and POST requests.
+         * $requestMethod 'get' allows GET, HEAD and POST requests.
          */
-        if ($request->isMethod('get') && 'post' === $requestMethod) {
-            throw new MethodNotAllowedHttpException([strtoupper($requestMethod)]);
+        $allowedMethods = 'post' === $requestMethod ? ['POST'] : ['GET', 'HEAD', 'POST'];
+
+        if (!\in_array($request->getMethod(), $allowedMethods, true)) {
+            throw new MethodNotAllowedHttpException($allowedMethods);
         }
 
         /*
@@ -184,6 +232,8 @@ class LiveComponentSubscriber implements EventSubscriberInterface, ServiceSubscr
                 $component,
                 $action,
             ]);
+            // the controller attributes of this action are not checked yet
+            unset($this->calledControllers[$request->attributes->get('_mounted_component')]);
         }
 
         // read the action arguments from the request, unless they're already set (batch sub-requests)
@@ -194,6 +244,19 @@ class LiveComponentSubscriber implements EventSubscriberInterface, ServiceSubscr
             if (isset($actionArguments[$arg])) {
                 $request->attributes->set($parameter, $actionArguments[$arg]);
             }
+        }
+    }
+
+    public function onKernelControllerArguments(ControllerArgumentsEvent $event): void
+    {
+        $request = $event->getRequest();
+
+        if (!$this->isLiveComponentRequest($request) || $request->attributes->get('_is_live_batch_action')) {
+            return;
+        }
+
+        if ($mounted = $request->attributes->get('_mounted_component')) {
+            $this->calledControllers[$mounted] = true;
         }
     }
 
@@ -236,6 +299,18 @@ class LiveComponentSubscriber implements EventSubscriberInterface, ServiceSubscr
                 ];
             }
 
+            foreach (['props', 'updated', 'children', 'propsFromParent'] as $key) {
+                if (!\is_array($liveRequestData[$key])) {
+                    throw new BadRequestHttpException(\sprintf('The "%s" data must be an array, "%s" given.', $key, get_debug_type($liveRequestData[$key])));
+                }
+            }
+
+            foreach ($liveRequestData['children'] as $child) {
+                if (!\is_array($child) || !\is_string($child['fingerprint'] ?? null) || !\is_string($child['tag'] ?? null)) {
+                    throw new BadRequestHttpException('Each child must have a "fingerprint" and a "tag" string.');
+                }
+            }
+
             $request->attributes->set('_live_request_data', $liveRequestData);
         }
 
@@ -248,11 +323,19 @@ class LiveComponentSubscriber implements EventSubscriberInterface, ServiceSubscr
             return;
         }
 
+        $liveResponse = $event->getControllerResult();
+        $liveResponse = $liveResponse instanceof LiveResponse ? $liveResponse : null;
+
         if (!$event->isMainRequest()) {
-            // sub-request, so skip rendering
+            // sub-request (batch): the render happens later, so hand the directive up
+            $request->attributes->set('_live_response', $liveResponse);
             $event->setResponse(new Response());
 
             return;
+        }
+
+        if (null !== $liveResponse) {
+            $this->assertLiveResponseIsAllowed($request);
         }
 
         $mountedComponent = $request->attributes->get('_mounted_component');
@@ -263,7 +346,21 @@ class LiveComponentSubscriber implements EventSubscriberInterface, ServiceSubscr
             $request->attributes->set('_live_request_data', $liveRequestData);
         }
 
-        $event->setResponse($this->createResponse($mountedComponent));
+        $event->setResponse($this->createResponse($mountedComponent, $liveResponse));
+    }
+
+    /**
+     * A download answers a user intent, so it is restricted to what can only come from one.
+     */
+    private function assertLiveResponseIsAllowed(Request $request): void
+    {
+        if (!$request->isMethod('post')) {
+            throw new \LogicException('A LiveResponse can only be returned from a POST request. A GET is replayable (prefetch, crawlers), so it cannot ask for a download, a removal or a skipped render.');
+        }
+
+        if ($request->attributes->get('_component_default_action', false)) {
+            throw new \LogicException('A LiveResponse cannot be returned from the default action: it runs on every re-render, so a polling component would trigger it over and over. Return it from a LiveAction or a LiveListener instead.');
+        }
     }
 
     public function onKernelException(ExceptionEvent $event): void
@@ -278,6 +375,11 @@ class LiveComponentSubscriber implements EventSubscriberInterface, ServiceSubscr
 
         // in case the exception was too early somehow
         if (!$mounted = $request->attributes->get('_mounted_component')) {
+            return;
+        }
+
+        // a 422 thrown before the controller, by an argument resolver or a controller attribute, must not render the component
+        if (!isset($this->calledControllers[$mounted])) {
             return;
         }
 
@@ -321,6 +423,8 @@ class LiveComponentSubscriber implements EventSubscriberInterface, ServiceSubscr
             RequestEvent::class => 'onKernelRequest',
             // positive priority in case other ControllerEvent listeners need the attributes we set
             ControllerEvent::class => ['onKernelController', 10],
+            // lowest priority so that the controller attributes, like #[IsGranted], are checked first
+            ControllerArgumentsEvent::class => ['onKernelControllerArguments', \PHP_INT_MIN],
             ViewEvent::class => 'onKernelView',
             ResponseEvent::class => 'onKernelResponse',
             // priority so that the exception is processed before it can be logged as an error
@@ -328,17 +432,93 @@ class LiveComponentSubscriber implements EventSubscriberInterface, ServiceSubscr
         ];
     }
 
-    private function createResponse(MountedComponent $mounted): Response
+    private function createResponse(MountedComponent $mounted, ?LiveResponse $liveResponse = null): Response
     {
         $component = $mounted->getComponent();
 
-        foreach (AsLiveComponent::preReRenderMethods($component) as $method) {
-            $component->{$method->name}();
+        foreach ($this->container->get(LiveComponentMetadataFactory::class)->preReRenderMethods($component) as $method) {
+            $component->{$method}();
         }
 
-        return new Response($this->container->get(ComponentRenderer::class)->render($mounted), 200, [
+        if ($liveResponse?->isNoRender()) {
+            // an empty element carries the live attributes, with the new props and the events, and the browser keeps its HTML
+            return new Response($this->renderRootElement($mounted), 200, [
+                'Content-Type' => self::HTML_CONTENT_TYPE,
+                self::NO_RENDER_HEADER => '1',
+            ]);
+        }
+
+        $html = $this->container->get(ComponentRenderer::class)->render($mounted);
+
+        if ($liveResponse?->isRemove()) {
+            // the render carries the usual LiveComponent instructions, including emitted
+            // events; the browser processes them before taking the component off the page
+            return new Response($html, 200, [
+                'Content-Type' => self::HTML_CONTENT_TYPE,
+                self::REMOVE_HEADER => '1',
+            ]);
+        }
+
+        if (null === $liveResponse) {
+            return new Response($html, 200, [
+                'Content-Type' => self::HTML_CONTENT_TYPE,
+            ]);
+        }
+
+        if ($liveResponse->isDownloadUrl()) {
+            // the render is untouched; the browser fetches the file itself
+            return new Response($html, 200, [
+                'Content-Type' => self::HTML_CONTENT_TYPE,
+                self::DOWNLOAD_URL_HEADER => $liveResponse->url,
+            ]);
+        }
+
+        // the file rides along in the same body, right after the HTML: the component still
+        // re-renders, so anything the action changed survives the download
+        $htmlLength = \strlen($html);
+        $headers = [
             'Content-Type' => self::HTML_CONTENT_TYPE,
-        ]);
+            self::HTML_LENGTH_HEADER => (string) $htmlLength,
+            // headers are ASCII only, so the real name is percent-encoded
+            self::DOWNLOAD_FILENAME_HEADER => rawurlencode($liveResponse->filename),
+            self::DOWNLOAD_TYPE_HEADER => $liveResponse->contentType,
+        ];
+
+        // knowing both lengths lets the browser report progress over the whole body
+        if (null !== $liveResponse->size) {
+            $headers['Content-Length'] = (string) ($htmlLength + $liveResponse->size);
+        }
+
+        $content = $liveResponse->content;
+
+        if (\is_string($content)) {
+            return new Response($html.$content, 200, $headers);
+        }
+
+        return new StreamedResponse(static function () use ($html, $content): void {
+            echo $html;
+
+            if ($content instanceof \Closure) {
+                $result = $content();
+
+                // a closure may echo directly, or return an iterable to be streamed
+                if (is_iterable($result)) {
+                    foreach ($result as $chunk) {
+                        echo $chunk;
+                    }
+                }
+
+                return;
+            }
+
+            if ($content instanceof \SplFileInfo) {
+                $content = fopen($content->getPathname(), 'r');
+            }
+
+            while (!feof($content)) {
+                echo fread($content, 8192);
+            }
+        }, 200, $headers);
     }
 
     private function isLiveComponentRequest(Request $request): bool
@@ -388,7 +568,7 @@ class LiveComponentSubscriber implements EventSubscriberInterface, ServiceSubscr
         return $mountedComponent;
     }
 
-    private static function parseJsonFromQuery(Request $request, string $key): array
+    private static function parseJsonFromQuery(Request $request, string $key): mixed
     {
         if (!$request->query->has($key)) {
             return [];
@@ -399,5 +579,14 @@ class LiveComponentSubscriber implements EventSubscriberInterface, ServiceSubscr
         } catch (\JsonException $exception) {
             throw new JsonException(\sprintf('Invalid JSON on query string "%s".', $key), 0, $exception);
         }
+    }
+
+    private function renderRootElement(MountedComponent $mounted): string
+    {
+        $metadata = $this->container->get(ComponentFactory::class)->metadataFor($mounted->getName());
+        $attributesCollection = $this->container->get(LiveControllerAttributesCreator::class)->attributesForRendering($mounted, $metadata, false);
+        $attributes = new ComponentAttributes($attributesCollection->toArray(), $this->container->get(Environment::class)->getRuntime(EscaperRuntime::class));
+
+        return \sprintf('<div%s></div>', $attributes);
     }
 }

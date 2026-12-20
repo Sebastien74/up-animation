@@ -39,12 +39,12 @@ use Symfony\UX\LiveComponent\EventListener\InterceptChildComponentRenderSubscrib
 use Symfony\UX\LiveComponent\EventListener\LiveComponentSubscriber;
 use Symfony\UX\LiveComponent\EventListener\LiveUrlSubscriber;
 use Symfony\UX\LiveComponent\EventListener\RequestInitializeSubscriber;
-use Symfony\UX\LiveComponent\EventListener\ResetDeterministicIdSubscriber;
 use Symfony\UX\LiveComponent\Form\Type\LiveCollectionType;
 use Symfony\UX\LiveComponent\Hydration\HydrationExtensionInterface;
 use Symfony\UX\LiveComponent\LiveComponentBundle;
 use Symfony\UX\LiveComponent\LiveComponentHydrator;
 use Symfony\UX\LiveComponent\LiveResponder;
+use Symfony\UX\LiveComponent\Metadata\LiveComponentMetadataCacheWarmer;
 use Symfony\UX\LiveComponent\Metadata\LiveComponentMetadataFactory;
 use Symfony\UX\LiveComponent\Twig\DeterministicTwigIdCalculator;
 use Symfony\UX\LiveComponent\Twig\LiveComponentExtension as LiveComponentTwigExtension;
@@ -59,6 +59,7 @@ use Symfony\UX\LiveComponent\Util\RequestPropsExtractor;
 use Symfony\UX\LiveComponent\Util\TwigAttributeHelperFactory;
 use Symfony\UX\TwigComponent\ComponentFactory;
 use Symfony\UX\TwigComponent\ComponentRenderer;
+use Twig\Environment;
 
 /**
  * @author Kevin Bond <kevinbond@gmail.com>
@@ -127,6 +128,7 @@ final class LiveComponentExtension extends Extension implements PrependExtension
 
         $container->register('ux.live_component.event_listener.data_model_props_subscriber', DataModelPropsSubscriber::class)
             ->addTag('kernel.event_subscriber')
+            ->addTag('ux.twig_component.scoped_listener', ['props' => ['data-model', 'dataModel']])
             ->setArguments([
                 new Reference('ux.twig_component.live_component_stack'),
                 new Reference('property_accessor'),
@@ -139,6 +141,8 @@ final class LiveComponentExtension extends Extension implements PrependExtension
             ->addTag('container.service_subscriber', ['key' => ComponentRenderer::class, 'id' => 'ux.twig_component.component_renderer'])
             ->addTag('container.service_subscriber', ['key' => LiveComponentHydrator::class, 'id' => 'ux.live_component.component_hydrator'])
             ->addTag('container.service_subscriber', ['key' => LiveComponentMetadataFactory::class, 'id' => 'ux.live_component.metadata_factory'])
+            ->addTag('container.service_subscriber', ['key' => LiveControllerAttributesCreator::class, 'id' => 'ux.live_component.live_controller_attributes_creator'])
+            ->addTag('container.service_subscriber', ['key' => Environment::class, 'id' => 'twig'])
         ;
 
         $container->register('ux.live_component.live_url_subscriber', LiveUrlSubscriber::class)
@@ -148,7 +152,9 @@ final class LiveComponentExtension extends Extension implements PrependExtension
             ->addTag('container.service_subscriber', ['key' => RouterInterface::class, 'id' => 'router'])
         ;
 
-        $container->register('ux.live_component.live_responder', LiveResponder::class);
+        $container->register('ux.live_component.live_responder', LiveResponder::class)
+            ->addTag('kernel.reset', ['method' => 'reset'])
+        ;
         $container->setAlias(LiveResponder::class, 'ux.live_component.live_responder');
 
         $container->register('ux.twig_component.live_component_stack', LiveComponentStack::class)
@@ -161,9 +167,11 @@ final class LiveComponentExtension extends Extension implements PrependExtension
             ->setArguments([
                 new Reference('ux.twig_component.live_component_stack'),
             ])
+            ->addTag('container.service_subscriber', ['key' => ComponentFactory::class, 'id' => 'ux.twig_component.component_factory'])
             ->addTag('container.service_subscriber', ['key' => DeterministicTwigIdCalculator::class, 'id' => 'ux.live_component.deterministic_id_calculator'])
             ->addTag('container.service_subscriber', ['key' => ChildComponentPartialRenderer::class, 'id' => 'ux.live_component.child_component_partial_renderer'])
-            ->addTag('kernel.event_subscriber');
+            ->addTag('kernel.event_subscriber')
+            ->addTag('ux.twig_component.scoped_listener', ['metadata' => 'live']);
 
         $container->register('ux.live_component.child_component_partial_renderer', ChildComponentPartialRenderer::class)
             ->setArguments([
@@ -176,13 +184,6 @@ final class LiveComponentExtension extends Extension implements PrependExtension
             ->addTag('container.service_subscriber', ['key' => LiveComponentHydrator::class, 'id' => 'ux.live_component.component_hydrator'])
             ->addTag('container.service_subscriber', ['key' => LiveControllerAttributesCreator::class, 'id' => 'ux.live_component.live_controller_attributes_creator'])
         ;
-
-        $container->register('ux.live_component.reset_deterministic_id_subscriber', ResetDeterministicIdSubscriber::class)
-            ->setArguments([
-                new Reference('ux.live_component.deterministic_id_calculator'),
-                new Reference('ux.twig_component.component_stack'),
-            ])
-            ->addTag('kernel.event_subscriber');
 
         $container->register('ux.live_component.twig.component_extension', LiveComponentTwigExtension::class)
             ->addTag('twig.extension')
@@ -199,13 +200,33 @@ final class LiveComponentExtension extends Extension implements PrependExtension
             ->addTag('twig.runtime')
         ;
 
+        $container->setDefinition('cache.ux.live_component', new ChildDefinition('cache.system'))
+            ->addTag('cache.pool')
+        ;
+
+        $metadataCache = null;
+        // Editing a private property does not rebuild the container, so cached metadata would go stale in debug mode
+        if (!$container->getParameter('kernel.debug')) {
+            $metadataCache = new Reference('cache.ux.live_component', ContainerInterface::IGNORE_ON_INVALID_REFERENCE);
+        }
+
         $container->register('ux.live_component.metadata_factory', LiveComponentMetadataFactory::class)
             ->setArguments([
                 new Reference('ux.twig_component.component_factory'),
                 new Reference('property_info'),
                 new Reference('type_info.resolver'),
+                $metadataCache,
             ])
             ->addTag('kernel.reset', ['method' => 'reset'])
+        ;
+
+        $container->register('ux.live_component.metadata_cache_warmer', LiveComponentMetadataCacheWarmer::class)
+            ->setArguments([
+                new Reference(\Psr\Container\ContainerInterface::class),
+                new AbstractArgument(\sprintf('Added in %s.', LiveComponentPass::class)),
+            ])
+            ->addTag('kernel.cache_warmer')
+            ->addTag('container.service_subscriber', ['key' => LiveComponentMetadataFactory::class, 'id' => 'ux.live_component.metadata_factory'])
         ;
 
         $container->register(ComponentValidator::class)
@@ -235,6 +256,7 @@ final class LiveComponentExtension extends Extension implements PrependExtension
                 new Reference('twig'),
             ])
             ->addTag('kernel.event_subscriber')
+            ->addTag('ux.twig_component.scoped_listener', ['metadata' => 'live'])
             ->addTag('container.service_subscriber', ['key' => LiveControllerAttributesCreator::class, 'id' => 'ux.live_component.live_controller_attributes_creator'])
         ;
 
@@ -250,15 +272,25 @@ final class LiveComponentExtension extends Extension implements PrependExtension
                 new Reference('ux.live_component.query_string_props_extractor'),
                 new Reference('property_accessor'),
             ])
-            ->addTag('kernel.event_subscriber');
+            ->addTag('kernel.event_subscriber')
+            ->addTag('ux.twig_component.scoped_listener', ['metadata' => 'live']);
 
         $container->register('ux.live_component.defer_live_component_subscriber', DeferLiveComponentSubscriber::class)
             ->addTag('kernel.event_subscriber')
+            ->addTag('ux.twig_component.scoped_listener', ['metadata' => 'live'])
         ;
 
-        $container->register('ux.live_component.deterministic_id_calculator', DeterministicTwigIdCalculator::class);
+        $container->register('ux.live_component.deterministic_id_calculator', DeterministicTwigIdCalculator::class)
+            ->setArguments([
+                new Reference('ux.twig_component.component_stack'),
+            ])
+            ->addTag('kernel.reset', ['method' => 'reset'])
+        ;
         $container->register('ux.live_component.fingerprint_calculator', FingerprintCalculator::class)
-            ->setArguments([$config['secret']]); // default to %kernel.secret%
+            ->setArguments([
+                $config['secret'], // default to %kernel.secret%
+                new TaggedIteratorArgument(LiveComponentBundle::HYDRATION_EXTENSION_TAG),
+            ]);
 
         $container->setAlias(ComponentValidatorInterface::class, ComponentValidator::class);
 
@@ -327,12 +359,13 @@ final class LiveComponentExtension extends Extension implements PrependExtension
             return false;
         }
 
-        // check that FrameworkBundle 6.3 or higher is installed
+        // Before Symfony 8.2, FrameworkBundle provided the AssetMapper configuration.
         $bundlesMetadata = $container->getParameter('kernel.bundles_metadata');
         if (!isset($bundlesMetadata['FrameworkBundle'])) {
             return false;
         }
 
-        return is_file($bundlesMetadata['FrameworkBundle']['path'].'/Resources/config/asset_mapper.php');
+        return isset($bundlesMetadata['AssetMapperBundle'])
+            || is_file($bundlesMetadata['FrameworkBundle']['path'].'/Resources/config/asset_mapper.php');
     }
 }

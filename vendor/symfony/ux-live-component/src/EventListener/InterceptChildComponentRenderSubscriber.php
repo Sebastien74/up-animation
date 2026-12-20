@@ -18,6 +18,7 @@ use Symfony\UX\LiveComponent\Twig\DeterministicTwigIdCalculator;
 use Symfony\UX\LiveComponent\Util\ChildComponentPartialRenderer;
 use Symfony\UX\LiveComponent\Util\LiveComponentStack;
 use Symfony\UX\LiveComponent\Util\LiveControllerAttributesCreator;
+use Symfony\UX\TwigComponent\ComponentFactory;
 use Symfony\UX\TwigComponent\Event\PreCreateForRenderEvent;
 
 /**
@@ -39,6 +40,11 @@ class InterceptChildComponentRenderSubscriber implements EventSubscriberInterfac
 
     public function preComponentCreated(PreCreateForRenderEvent $event): void
     {
+        // only live components have a fingerprint to compare
+        if (!$this->container->get(ComponentFactory::class)->metadataFor($event->getName())->get('live', false)) {
+            return;
+        }
+
         // if there is already a component, that's a parent. Else, this is not a child.
         if (null === $parentComponent = $this->componentStack->getCurrentLiveComponent()) {
             return;
@@ -50,9 +56,15 @@ class InterceptChildComponentRenderSubscriber implements EventSubscriberInterfac
 
         $childFingerprints = $parentComponent->getExtraMetadata(self::CHILDREN_FINGERPRINTS_METADATA_KEY);
 
+        // no child of this parent can match, no need to compute an id
+        if (!$childFingerprints) {
+            return;
+        }
+
         // get the deterministic id for this child, but without incrementing the counter yet
-        if (isset($event->getInputProps()['id'])) {
-            $deterministicId = $event->getInputProps()['id'];
+        $explicitId = $event->getInputProps()['id'] ?? null;
+        if (null !== $explicitId) {
+            $deterministicId = $explicitId;
         } else {
             $key = $event->getInputProps()[LiveControllerAttributesCreator::KEY_PROP_NAME] ?? null;
             $deterministicId = $this->getDeterministicIdCalculator()->calculateDeterministicId(increment: false, key: $key);
@@ -67,7 +79,11 @@ class InterceptChildComponentRenderSubscriber implements EventSubscriberInterfac
         // in a loop of children being rendered on the same line
         // we need to do this because this component will *not* ever hit
         // AddLiveAttributesSubscriber where the counter is normally incremented
-        $this->getDeterministicIdCalculator()->calculateDeterministicId(increment: true);
+        if (null !== $explicitId) {
+            $this->getDeterministicIdCalculator()->calculateDeterministicId(increment: true);
+        } else {
+            $this->getDeterministicIdCalculator()->incrementLastCalculatedId();
+        }
 
         $childPartialRenderer = $this->container->get(ChildComponentPartialRenderer::class);
         \assert($childPartialRenderer instanceof ChildComponentPartialRenderer);
@@ -85,6 +101,7 @@ class InterceptChildComponentRenderSubscriber implements EventSubscriberInterfac
     public static function getSubscribedServices(): array
     {
         return [
+            ComponentFactory::class,
             DeterministicTwigIdCalculator::class,
             ChildComponentPartialRenderer::class,
         ];

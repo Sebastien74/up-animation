@@ -1,7 +1,10 @@
 import { Controller } from "@hotwired/stimulus";
 var BackendRequest_default = class {
+	promise;
+	actions;
+	updatedModels;
+	isResolved = false;
 	constructor(promise, actions, updateModels) {
-		this.isResolved = false;
 		this.promise = promise;
 		this.promise.then((response) => {
 			this.isResolved = true;
@@ -18,6 +21,9 @@ var BackendRequest_default = class {
 	}
 };
 var RequestBuilder_default = class {
+	url;
+	method;
+	credentials;
 	constructor(url, method = "post", credentials = "same-origin") {
 		this.url = url;
 		this.method = method;
@@ -51,12 +57,14 @@ var RequestBuilder_default = class {
 			};
 			if (Object.keys(updatedPropsFromParent).length > 0) requestData.propsFromParent = updatedPropsFromParent;
 			if (hasFingerprints) requestData.children = children;
-			if (actions.length > 0) if (actions.length === 1) {
-				requestData.args = actions[0].args;
-				url += `/${encodeURIComponent(actions[0].name)}`;
-			} else {
-				url += "/_batch";
-				requestData.actions = actions;
+			if (actions.length > 0) {
+				if (actions.length === 1) {
+					requestData.args = actions[0].args;
+					url += `/${encodeURIComponent(actions[0].name)}`;
+				} else {
+					url += "/_batch";
+					requestData.actions = actions;
+				}
 			}
 			const formData = new FormData();
 			formData.append("data", JSON.stringify(requestData));
@@ -77,6 +85,7 @@ var RequestBuilder_default = class {
 	}
 };
 var Backend_default = class {
+	requestBuilder;
 	constructor(url, method = "post", credentials = "same-origin") {
 		this.requestBuilder = new RequestBuilder_default(url, method, credentials);
 	}
@@ -86,18 +95,68 @@ var Backend_default = class {
 	}
 };
 var BackendResponse_default = class {
+	response;
+	body;
+	liveUrl;
+	download = null;
+	parsePromise = null;
 	constructor(response) {
 		this.response = response;
 	}
 	async getBody() {
-		if (!this.body) this.body = await this.response.text();
+		if (!this.parsePromise) this.parsePromise = this.parse();
+		await this.parsePromise;
 		return this.body;
+	}
+	getDownload() {
+		return this.download;
 	}
 	getLiveUrl() {
 		if (void 0 === this.liveUrl) this.liveUrl = this.response.headers.get("X-Live-Url");
 		return this.liveUrl;
 	}
+	getDownloadUrl() {
+		return this.response.headers.get("X-Live-Download-Url");
+	}
+	isRemoved() {
+		return this.response.headers.has("X-Live-Remove");
+	}
+	isRenderSkipped() {
+		return this.response.headers.has("X-Live-No-Render");
+	}
+	isHtmlPage() {
+		if (this.response.url && new URL(this.response.url).origin !== window.location.origin) return false;
+		const contentType = this.response.headers.get("Content-Type") ?? "";
+		const disposition = this.response.headers.get("Content-Disposition") ?? "";
+		return /^text\/html\s*(;|$)/i.test(contentType.trim()) && !/^attachment/i.test(disposition.trim());
+	}
+	async parse() {
+		const htmlLength = this.response.headers.get("X-Live-Html-Length");
+		if (null === htmlLength) {
+			this.body = await this.response.text();
+			return;
+		}
+		const buffer = await this.response.arrayBuffer();
+		const splitAt = clampToBuffer(Number.parseInt(htmlLength, 10), buffer.byteLength);
+		this.body = new TextDecoder().decode(new Uint8Array(buffer, 0, splitAt));
+		this.download = {
+			filename: decodeFilename(this.response.headers.get("X-Live-Download-Filename")),
+			blob: new Blob([new Uint8Array(buffer, splitAt)], { type: this.response.headers.get("X-Live-Download-Type") ?? "application/octet-stream" })
+		};
+	}
 };
+function clampToBuffer(offset, byteLength) {
+	if (Number.isNaN(offset)) return 0;
+	return offset < 0 ? Math.max(byteLength + offset, 0) : Math.min(offset, byteLength);
+}
+function decodeFilename(value) {
+	if (!value) return "download";
+	try {
+		return decodeURIComponent(value) || "download";
+	} catch {
+		return "download";
+	}
+}
 function getElementAsTagText(element) {
 	return element.innerHTML ? element.outerHTML.slice(0, element.outerHTML.indexOf(element.innerHTML)) : element.outerHTML;
 }
@@ -141,12 +200,6 @@ const findChildren = (currentComponent) => {
 	componentMapByComponent.forEach((componentName, component) => {
 		if (currentComponent === component) return;
 		if (!currentComponent.element.contains(component.element)) return;
-		let foundChildComponent = false;
-		componentMapByComponent.forEach((childComponentName, childComponent) => {
-			if (foundChildComponent) return;
-			if (childComponent === component) return;
-			if (childComponent.element.contains(component.element)) foundChildComponent = true;
-		});
 		children.push(component);
 	});
 	return children;
@@ -239,7 +292,6 @@ function parseDirectives(content) {
 				}
 				if (char !== " ") throw new Error(`Missing space after ${getLastActionName()}()`);
 				pushInstruction();
-				break;
 		}
 	}
 	switch (state) {
@@ -262,6 +314,7 @@ function trimAll(str) {
 	return str.replace(/[\s]+/g, " ").trim();
 }
 function normalizeModelName(model) {
+	if (!model.includes("[") && !model.includes("]")) return model;
 	return model.replace(/\[]$/, "").split("[").map((s) => s.replace("]", "")).join(".");
 }
 function getValueFromElement(element, valueStore) {
@@ -386,9 +439,7 @@ function isNumericalInputElement(element) {
 	return element instanceof HTMLInputElement && ["number", "range"].includes(element.type);
 }
 var HookManager_default = class {
-	constructor() {
-		this.hooks = /* @__PURE__ */ new Map();
-	}
+	hooks = /* @__PURE__ */ new Map();
 	register(hookName, callback) {
 		const hooks = this.hooks.get(hookName) || [];
 		hooks.push(callback);
@@ -409,8 +460,8 @@ var HookManager_default = class {
 };
 var Idiomorph = (function() {
 	"use strict";
-	let EMPTY_SET = /* @__PURE__ */ new Set();
-	let defaults = {
+	const noOp = () => {};
+	const defaults = {
 		morphStyle: "outerHTML",
 		callbacks: {
 			beforeNodeAdded: noOp,
@@ -423,199 +474,292 @@ var Idiomorph = (function() {
 		},
 		head: {
 			style: "merge",
-			shouldPreserve: function(elt) {
-				return elt.getAttribute("im-preserve") === "true";
-			},
-			shouldReAppend: function(elt) {
-				return elt.getAttribute("im-re-append") === "true";
-			},
+			shouldPreserve: (elt) => elt.getAttribute("im-preserve") === "true",
+			shouldReAppend: (elt) => elt.getAttribute("im-re-append") === "true",
 			shouldRemove: noOp,
 			afterHeadMorphed: noOp
-		}
+		},
+		restoreFocus: true
 	};
 	function morph(oldNode, newContent, config = {}) {
-		if (oldNode instanceof Document) oldNode = oldNode.documentElement;
-		if (typeof newContent === "string") newContent = parseContent(newContent);
-		let normalizedContent = normalizeContent(newContent);
-		let ctx = createMorphContext(oldNode, normalizedContent, config);
-		return morphNormalizedContent(oldNode, normalizedContent, ctx);
+		oldNode = normalizeElement(oldNode);
+		const newNode = normalizeParent(newContent);
+		const ctx = createMorphContext(oldNode, newNode, config);
+		const morphedNodes = saveAndRestoreFocus(ctx, () => {
+			return withHeadBlocking(ctx, oldNode, newNode, (ctx) => {
+				if (ctx.morphStyle === "innerHTML") {
+					morphChildren(ctx, oldNode, newNode);
+					return Array.from(oldNode.childNodes);
+				} else return morphOuterHTML(ctx, oldNode, newNode);
+			});
+		});
+		ctx.pantry.remove();
+		return morphedNodes;
 	}
-	function morphNormalizedContent(oldNode, normalizedNewContent, ctx) {
-		if (ctx.head.block) {
-			let oldHead = oldNode.querySelector("head");
-			let newHead = normalizedNewContent.querySelector("head");
-			if (oldHead && newHead) {
-				let promises = handleHeadElement(newHead, oldHead, ctx);
-				Promise.all(promises).then(function() {
-					morphNormalizedContent(oldNode, normalizedNewContent, Object.assign(ctx, { head: {
-						block: false,
-						ignore: true
-					} }));
-				});
-				return;
+	function morphOuterHTML(ctx, oldNode, newNode) {
+		const oldParent = normalizeParent(oldNode);
+		morphChildren(ctx, oldParent, newNode, oldNode, oldNode.nextSibling);
+		return Array.from(oldParent.childNodes);
+	}
+	function saveAndRestoreFocus(ctx, fn) {
+		if (!ctx.config.restoreFocus) return fn();
+		let activeElement = document.activeElement;
+		if (!(activeElement instanceof HTMLInputElement || activeElement instanceof HTMLTextAreaElement)) return fn();
+		const { id: activeElementId, selectionStart, selectionEnd } = activeElement;
+		const results = fn();
+		if (activeElementId && activeElementId !== document.activeElement?.getAttribute("id")) {
+			activeElement = ctx.target.querySelector(`[id="${activeElementId}"]`);
+			activeElement?.focus();
+		}
+		if (activeElement && !activeElement.selectionEnd && selectionEnd) activeElement.setSelectionRange(selectionStart, selectionEnd);
+		return results;
+	}
+	const morphChildren = (function() {
+		function morphChildren(ctx, oldParent, newParent, insertionPoint = null, endPoint = null) {
+			if (oldParent instanceof HTMLTemplateElement && newParent instanceof HTMLTemplateElement) {
+				oldParent = oldParent.content;
+				newParent = newParent.content;
+			}
+			insertionPoint ||= oldParent.firstChild;
+			for (const newChild of newParent.childNodes) {
+				if (insertionPoint && insertionPoint != endPoint) {
+					const bestMatch = findBestMatch(ctx, newChild, insertionPoint, endPoint);
+					if (bestMatch) {
+						if (bestMatch !== insertionPoint) removeNodesBetween(ctx, insertionPoint, bestMatch);
+						morphNode(bestMatch, newChild, ctx);
+						insertionPoint = bestMatch.nextSibling;
+						continue;
+					}
+				}
+				if (newChild instanceof Element) {
+					const newChildId = newChild.getAttribute("id");
+					if (ctx.persistentIds.has(newChildId)) {
+						const movedChild = moveBeforeById(oldParent, newChildId, insertionPoint, ctx);
+						morphNode(movedChild, newChild, ctx);
+						insertionPoint = movedChild.nextSibling;
+						continue;
+					}
+				}
+				const insertedNode = createNode(oldParent, newChild, insertionPoint, ctx);
+				if (insertedNode) insertionPoint = insertedNode.nextSibling;
+			}
+			while (insertionPoint && insertionPoint != endPoint) {
+				const tempNode = insertionPoint;
+				insertionPoint = insertionPoint.nextSibling;
+				removeNode(ctx, tempNode);
 			}
 		}
-		if (ctx.morphStyle === "innerHTML") {
-			morphChildren(normalizedNewContent, oldNode, ctx);
-			return oldNode.children;
-		} else if (ctx.morphStyle === "outerHTML" || ctx.morphStyle == null) {
-			let bestMatch = findBestNodeMatch(normalizedNewContent, oldNode, ctx);
-			let previousSibling = bestMatch?.previousSibling;
-			let nextSibling = bestMatch?.nextSibling;
-			let morphedNode = morphOldNodeTo(oldNode, bestMatch, ctx);
-			if (bestMatch) return insertSiblings(previousSibling, morphedNode, nextSibling);
-			else return [];
-		} else throw "Do not understand how to morph style " + ctx.morphStyle;
-	}
-	function ignoreValueOfActiveElement(possibleActiveElement, ctx) {
-		return ctx.ignoreActiveValue && possibleActiveElement === document.activeElement;
-	}
-	function morphOldNodeTo(oldNode, newContent, ctx) {
-		if (ctx.ignoreActive && oldNode === document.activeElement) {} else if (newContent == null) {
-			if (ctx.callbacks.beforeNodeRemoved(oldNode) === false) return oldNode;
-			oldNode.remove();
-			ctx.callbacks.afterNodeRemoved(oldNode);
-			return null;
-		} else if (!isSoftMatch(oldNode, newContent)) {
-			if (ctx.callbacks.beforeNodeRemoved(oldNode) === false) return oldNode;
-			if (ctx.callbacks.beforeNodeAdded(newContent) === false) return oldNode;
-			oldNode.parentElement.replaceChild(newContent, oldNode);
-			ctx.callbacks.afterNodeAdded(newContent);
-			ctx.callbacks.afterNodeRemoved(oldNode);
-			return newContent;
-		} else {
-			if (ctx.callbacks.beforeNodeMorphed(oldNode, newContent) === false) return oldNode;
-			if (oldNode instanceof HTMLHeadElement && ctx.head.ignore) {} else if (oldNode instanceof HTMLHeadElement && ctx.head.style !== "morph") handleHeadElement(newContent, oldNode, ctx);
+		function createNode(oldParent, newChild, insertionPoint, ctx) {
+			if (ctx.callbacks.beforeNodeAdded(newChild) === false) return null;
+			if (ctx.idMap.has(newChild)) {
+				const newEmptyChild = document.createElement(newChild.tagName);
+				oldParent.insertBefore(newEmptyChild, insertionPoint);
+				morphNode(newEmptyChild, newChild, ctx);
+				ctx.callbacks.afterNodeAdded(newEmptyChild);
+				return newEmptyChild;
+			} else {
+				const newClonedChild = document.importNode(newChild, true);
+				oldParent.insertBefore(newClonedChild, insertionPoint);
+				ctx.callbacks.afterNodeAdded(newClonedChild);
+				return newClonedChild;
+			}
+		}
+		const findBestMatch = (function() {
+			function findBestMatch(ctx, node, startPoint, endPoint) {
+				let softMatch = null;
+				let nextSibling = node.nextSibling;
+				let siblingSoftMatchCount = 0;
+				let cursor = startPoint;
+				while (cursor && cursor != endPoint) {
+					if (isSoftMatch(cursor, node)) {
+						if (isIdSetMatch(ctx, cursor, node)) return cursor;
+						if (softMatch === null) {
+							if (!ctx.idMap.has(cursor)) softMatch = cursor;
+						}
+					}
+					if (softMatch === null && nextSibling && isSoftMatch(cursor, nextSibling)) {
+						siblingSoftMatchCount++;
+						nextSibling = nextSibling.nextSibling;
+						if (siblingSoftMatchCount >= 2) softMatch = void 0;
+					}
+					if (ctx.activeElementAndParents.includes(cursor)) break;
+					cursor = cursor.nextSibling;
+				}
+				return softMatch || null;
+			}
+			function isIdSetMatch(ctx, oldNode, newNode) {
+				let oldSet = ctx.idMap.get(oldNode);
+				let newSet = ctx.idMap.get(newNode);
+				if (!newSet || !oldSet) return false;
+				for (const id of oldSet) if (newSet.has(id)) return true;
+				return false;
+			}
+			function isSoftMatch(oldNode, newNode) {
+				const oldElt = oldNode;
+				const newElt = newNode;
+				return oldElt.nodeType === newElt.nodeType && oldElt.tagName === newElt.tagName && (!oldElt.getAttribute?.("id") || oldElt.getAttribute?.("id") === newElt.getAttribute?.("id"));
+			}
+			return findBestMatch;
+		})();
+		function removeNode(ctx, node) {
+			if (ctx.idMap.has(node)) moveBefore(ctx.pantry, node, null);
 			else {
-				syncNodeFrom(newContent, oldNode, ctx);
-				if (!ignoreValueOfActiveElement(oldNode, ctx)) morphChildren(newContent, oldNode, ctx);
+				if (ctx.callbacks.beforeNodeRemoved(node) === false) return;
+				node.parentNode?.removeChild(node);
+				ctx.callbacks.afterNodeRemoved(node);
+			}
+		}
+		function removeNodesBetween(ctx, startInclusive, endExclusive) {
+			let cursor = startInclusive;
+			while (cursor && cursor !== endExclusive) {
+				let tempNode = cursor;
+				cursor = cursor.nextSibling;
+				removeNode(ctx, tempNode);
+			}
+			return cursor;
+		}
+		function moveBeforeById(parentNode, id, after, ctx) {
+			const target = ctx.target.getAttribute?.("id") === id && ctx.target || ctx.target.querySelector(`[id="${id}"]`) || ctx.pantry.querySelector(`[id="${id}"]`);
+			removeElementFromAncestorsIdMaps(target, ctx);
+			moveBefore(parentNode, target, after);
+			return target;
+		}
+		function removeElementFromAncestorsIdMaps(element, ctx) {
+			const id = element.getAttribute("id");
+			while (element = element.parentNode) {
+				let idSet = ctx.idMap.get(element);
+				if (idSet) {
+					idSet.delete(id);
+					if (!idSet.size) ctx.idMap.delete(element);
+				}
+			}
+		}
+		function moveBefore(parentNode, element, after) {
+			if (parentNode.moveBefore) try {
+				parentNode.moveBefore(element, after);
+			} catch (e) {
+				parentNode.insertBefore(element, after);
+			}
+			else parentNode.insertBefore(element, after);
+		}
+		return morphChildren;
+	})();
+	const morphNode = (function() {
+		function morphNode(oldNode, newContent, ctx) {
+			if (ctx.ignoreActive && oldNode === document.activeElement) return null;
+			if (ctx.callbacks.beforeNodeMorphed(oldNode, newContent) === false) return oldNode;
+			if (oldNode instanceof HTMLHeadElement && ctx.head.ignore) {} else if (oldNode instanceof HTMLHeadElement && ctx.head.style !== "morph") handleHeadElement(oldNode, newContent, ctx);
+			else {
+				morphAttributes(oldNode, newContent, ctx);
+				if (!ignoreValueOfActiveElement(oldNode, ctx)) morphChildren(ctx, oldNode, newContent);
 			}
 			ctx.callbacks.afterNodeMorphed(oldNode, newContent);
 			return oldNode;
 		}
-	}
-	function morphChildren(newParent, oldParent, ctx) {
-		let nextNewChild = newParent.firstChild;
-		let insertionPoint = oldParent.firstChild;
-		let newChild;
-		while (nextNewChild) {
-			newChild = nextNewChild;
-			nextNewChild = newChild.nextSibling;
-			if (insertionPoint == null) {
-				if (ctx.callbacks.beforeNodeAdded(newChild) === false) return;
-				oldParent.appendChild(newChild);
-				ctx.callbacks.afterNodeAdded(newChild);
-				removeIdsFromConsideration(ctx, newChild);
-				continue;
-			}
-			if (isIdSetMatch(newChild, insertionPoint, ctx)) {
-				morphOldNodeTo(insertionPoint, newChild, ctx);
-				insertionPoint = insertionPoint.nextSibling;
-				removeIdsFromConsideration(ctx, newChild);
-				continue;
-			}
-			let idSetMatch = findIdSetMatch(newParent, oldParent, newChild, insertionPoint, ctx);
-			if (idSetMatch) {
-				insertionPoint = removeNodesBetween(insertionPoint, idSetMatch, ctx);
-				morphOldNodeTo(idSetMatch, newChild, ctx);
-				removeIdsFromConsideration(ctx, newChild);
-				continue;
-			}
-			let softMatch = findSoftMatch(newParent, oldParent, newChild, insertionPoint, ctx);
-			if (softMatch) {
-				insertionPoint = removeNodesBetween(insertionPoint, softMatch, ctx);
-				morphOldNodeTo(softMatch, newChild, ctx);
-				removeIdsFromConsideration(ctx, newChild);
-				continue;
-			}
-			if (ctx.callbacks.beforeNodeAdded(newChild) === false) return;
-			oldParent.insertBefore(newChild, insertionPoint);
-			ctx.callbacks.afterNodeAdded(newChild);
-			removeIdsFromConsideration(ctx, newChild);
-		}
-		while (insertionPoint !== null) {
-			let tempNode = insertionPoint;
-			insertionPoint = insertionPoint.nextSibling;
-			removeNode(tempNode, ctx);
-		}
-	}
-	function ignoreAttribute(attr, to, updateType, ctx) {
-		if (attr === "value" && ctx.ignoreActiveValue && to === document.activeElement) return true;
-		return ctx.callbacks.beforeAttributeUpdated(attr, to, updateType) === false;
-	}
-	function syncNodeFrom(from, to, ctx) {
-		let type = from.nodeType;
-		if (type === 1) {
-			const fromAttributes = from.attributes;
-			const toAttributes = to.attributes;
-			for (const fromAttribute of fromAttributes) {
-				if (ignoreAttribute(fromAttribute.name, to, "update", ctx)) continue;
-				if (to.getAttribute(fromAttribute.name) !== fromAttribute.value) to.setAttribute(fromAttribute.name, fromAttribute.value);
-			}
-			for (let i = toAttributes.length - 1; 0 <= i; i--) {
-				const toAttribute = toAttributes[i];
-				if (ignoreAttribute(toAttribute.name, to, "remove", ctx)) continue;
-				if (!from.hasAttribute(toAttribute.name)) to.removeAttribute(toAttribute.name);
-			}
-		}
-		if (type === 8 || type === 3) {
-			if (to.nodeValue !== from.nodeValue) to.nodeValue = from.nodeValue;
-		}
-		if (!ignoreValueOfActiveElement(to, ctx)) syncInputValue(from, to, ctx);
-	}
-	function syncBooleanAttribute(from, to, attributeName, ctx) {
-		if (from[attributeName] !== to[attributeName]) {
-			let ignoreUpdate = ignoreAttribute(attributeName, to, "update", ctx);
-			if (!ignoreUpdate) to[attributeName] = from[attributeName];
-			if (from[attributeName]) {
-				if (!ignoreUpdate) to.setAttribute(attributeName, from[attributeName]);
-			} else if (!ignoreAttribute(attributeName, to, "remove", ctx)) to.removeAttribute(attributeName);
-		}
-	}
-	function syncInputValue(from, to, ctx) {
-		if (from instanceof HTMLInputElement && to instanceof HTMLInputElement && from.type !== "file") {
-			let fromValue = from.value;
-			let toValue = to.value;
-			syncBooleanAttribute(from, to, "checked", ctx);
-			syncBooleanAttribute(from, to, "disabled", ctx);
-			if (!from.hasAttribute("value")) {
-				if (!ignoreAttribute("value", to, "remove", ctx)) {
-					to.value = "";
-					to.removeAttribute("value");
+		function morphAttributes(oldNode, newNode, ctx) {
+			let type = newNode.nodeType;
+			if (type === 1) {
+				const oldElt = oldNode;
+				const newElt = newNode;
+				const oldAttributes = oldElt.attributes;
+				const newAttributes = newElt.attributes;
+				for (const newAttribute of newAttributes) {
+					if (ignoreAttribute(newAttribute.name, oldElt, "update", ctx)) continue;
+					if (oldElt.getAttribute(newAttribute.name) !== newAttribute.value) oldElt.setAttribute(newAttribute.name, newAttribute.value);
 				}
-			} else if (fromValue !== toValue) {
-				if (!ignoreAttribute("value", to, "update", ctx)) {
-					to.setAttribute("value", fromValue);
-					to.value = fromValue;
+				for (let i = oldAttributes.length - 1; 0 <= i; i--) {
+					const oldAttribute = oldAttributes[i];
+					if (!oldAttribute) continue;
+					if (!newElt.hasAttribute(oldAttribute.name)) {
+						if (ignoreAttribute(oldAttribute.name, oldElt, "remove", ctx)) continue;
+						oldElt.removeAttribute(oldAttribute.name);
+					}
 				}
+				if (!ignoreValueOfActiveElement(oldElt, ctx)) syncInputValue(oldElt, newElt, ctx);
 			}
-		} else if (from instanceof HTMLOptionElement) syncBooleanAttribute(from, to, "selected", ctx);
-		else if (from instanceof HTMLTextAreaElement && to instanceof HTMLTextAreaElement) {
-			let fromValue = from.value;
-			let toValue = to.value;
-			if (ignoreAttribute("value", to, "update", ctx)) return;
-			if (fromValue !== toValue) to.value = fromValue;
-			if (to.firstChild && to.firstChild.nodeValue !== fromValue) to.firstChild.nodeValue = fromValue;
+			if (type === 8 || type === 3) {
+				if (oldNode.nodeValue !== newNode.nodeValue) oldNode.nodeValue = newNode.nodeValue;
+			}
 		}
+		function syncInputValue(oldElement, newElement, ctx) {
+			if (oldElement instanceof HTMLInputElement && newElement instanceof HTMLInputElement && newElement.type !== "file") {
+				let newValue = newElement.value;
+				let oldValue = oldElement.value;
+				syncBooleanAttribute(oldElement, newElement, "checked", ctx);
+				syncBooleanAttribute(oldElement, newElement, "disabled", ctx);
+				if (!newElement.hasAttribute("value")) {
+					if (!ignoreAttribute("value", oldElement, "remove", ctx)) {
+						oldElement.value = "";
+						oldElement.removeAttribute("value");
+					}
+				} else if (oldValue !== newValue) {
+					if (!ignoreAttribute("value", oldElement, "update", ctx)) {
+						oldElement.setAttribute("value", newValue);
+						oldElement.value = newValue;
+					}
+				}
+			} else if (oldElement instanceof HTMLOptionElement && newElement instanceof HTMLOptionElement) syncBooleanAttribute(oldElement, newElement, "selected", ctx);
+			else if (oldElement instanceof HTMLTextAreaElement && newElement instanceof HTMLTextAreaElement) {
+				let newValue = newElement.value;
+				let oldValue = oldElement.value;
+				if (ignoreAttribute("value", oldElement, "update", ctx)) return;
+				if (newValue !== oldValue) oldElement.value = newValue;
+				if (oldElement.firstChild && oldElement.firstChild.nodeValue !== newValue) oldElement.firstChild.nodeValue = newValue;
+			}
+		}
+		function syncBooleanAttribute(oldElement, newElement, attributeName, ctx) {
+			const newLiveValue = newElement[attributeName];
+			if (newLiveValue !== oldElement[attributeName]) {
+				const ignoreUpdate = ignoreAttribute(attributeName, oldElement, "update", ctx);
+				if (!ignoreUpdate) oldElement[attributeName] = newElement[attributeName];
+				if (newLiveValue) {
+					if (!ignoreUpdate) oldElement.setAttribute(attributeName, "");
+				} else if (!ignoreAttribute(attributeName, oldElement, "remove", ctx)) oldElement.removeAttribute(attributeName);
+			}
+		}
+		function ignoreAttribute(attr, element, updateType, ctx) {
+			if (attr === "value" && ctx.ignoreActiveValue && element === document.activeElement) return true;
+			return ctx.callbacks.beforeAttributeUpdated(attr, element, updateType) === false;
+		}
+		function ignoreValueOfActiveElement(possibleActiveElement, ctx) {
+			return !!ctx.ignoreActiveValue && possibleActiveElement === document.activeElement && possibleActiveElement !== document.body;
+		}
+		return morphNode;
+	})();
+	function withHeadBlocking(ctx, oldNode, newNode, callback) {
+		if (ctx.head.block) {
+			const oldHead = oldNode.querySelector("head");
+			const newHead = newNode.querySelector("head");
+			if (oldHead && newHead) {
+				const promises = handleHeadElement(oldHead, newHead, ctx);
+				return Promise.all(promises).then(() => {
+					return callback(Object.assign(ctx, { head: {
+						block: false,
+						ignore: true
+					} }));
+				});
+			}
+		}
+		return callback(ctx);
 	}
-	function handleHeadElement(newHeadTag, currentHead, ctx) {
+	function handleHeadElement(oldHead, newHead, ctx) {
 		let added = [];
 		let removed = [];
 		let preserved = [];
 		let nodesToAppend = [];
-		let headMergeStyle = ctx.head.style;
 		let srcToNewHeadNodes = /* @__PURE__ */ new Map();
-		for (const newHeadChild of newHeadTag.children) srcToNewHeadNodes.set(newHeadChild.outerHTML, newHeadChild);
-		for (const currentHeadElt of currentHead.children) {
+		for (const newHeadChild of newHead.children) srcToNewHeadNodes.set(newHeadChild.outerHTML, newHeadChild);
+		for (const currentHeadElt of oldHead.children) {
 			let inNewContent = srcToNewHeadNodes.has(currentHeadElt.outerHTML);
 			let isReAppended = ctx.head.shouldReAppend(currentHeadElt);
 			let isPreserved = ctx.head.shouldPreserve(currentHeadElt);
-			if (inNewContent || isPreserved) if (isReAppended) removed.push(currentHeadElt);
-			else {
-				srcToNewHeadNodes.delete(currentHeadElt.outerHTML);
-				preserved.push(currentHeadElt);
-			}
-			else if (headMergeStyle === "append") {
+			if (inNewContent || isPreserved) {
+				if (isReAppended) removed.push(currentHeadElt);
+				else {
+					srcToNewHeadNodes.delete(currentHeadElt.outerHTML);
+					preserved.push(currentHeadElt);
+				}
+			} else if (ctx.head.style === "append") {
 				if (isReAppended) {
 					removed.push(currentHeadElt);
 					nodesToAppend.push(currentHeadElt);
@@ -627,8 +771,8 @@ var Idiomorph = (function() {
 		for (const newNode of nodesToAppend) {
 			let newElt = document.createRange().createContextualFragment(newNode.outerHTML).firstChild;
 			if (ctx.callbacks.beforeNodeAdded(newElt) !== false) {
-				if (newElt.href || newElt.src) {
-					let resolve = null;
+				if ("href" in newElt && newElt.href || "src" in newElt && newElt.src) {
+					/** @type {(result?: any) => void} */ let resolve;
 					let promise = new Promise(function(_resolve) {
 						resolve = _resolve;
 					});
@@ -637,321 +781,355 @@ var Idiomorph = (function() {
 					});
 					promises.push(promise);
 				}
-				currentHead.appendChild(newElt);
+				oldHead.appendChild(newElt);
 				ctx.callbacks.afterNodeAdded(newElt);
 				added.push(newElt);
 			}
 		}
 		for (const removedElement of removed) if (ctx.callbacks.beforeNodeRemoved(removedElement) !== false) {
-			currentHead.removeChild(removedElement);
+			oldHead.removeChild(removedElement);
 			ctx.callbacks.afterNodeRemoved(removedElement);
 		}
-		ctx.head.afterHeadMorphed(currentHead, {
+		ctx.head.afterHeadMorphed(oldHead, {
 			added,
 			kept: preserved,
 			removed
 		});
 		return promises;
 	}
-	function noOp() {}
-	function mergeDefaults(config) {
-		let finalConfig = {};
-		Object.assign(finalConfig, defaults);
-		Object.assign(finalConfig, config);
-		finalConfig.callbacks = {};
-		Object.assign(finalConfig.callbacks, defaults.callbacks);
-		Object.assign(finalConfig.callbacks, config.callbacks);
-		finalConfig.head = {};
-		Object.assign(finalConfig.head, defaults.head);
-		Object.assign(finalConfig.head, config.head);
-		return finalConfig;
-	}
-	function createMorphContext(oldNode, newContent, config) {
-		config = mergeDefaults(config);
-		return {
-			target: oldNode,
-			newContent,
-			config,
-			morphStyle: config.morphStyle,
-			ignoreActive: config.ignoreActive,
-			ignoreActiveValue: config.ignoreActiveValue,
-			idMap: createIdMap(oldNode, newContent),
-			deadIds: /* @__PURE__ */ new Set(),
-			callbacks: config.callbacks,
-			head: config.head
-		};
-	}
-	function isIdSetMatch(node1, node2, ctx) {
-		if (node1 == null || node2 == null) return false;
-		if (node1.nodeType === node2.nodeType && node1.tagName === node2.tagName) if (node1.id !== "" && node1.id === node2.id) return true;
-		else return getIdIntersectionCount(ctx, node1, node2) > 0;
-		return false;
-	}
-	function isSoftMatch(node1, node2) {
-		if (node1 == null || node2 == null) return false;
-		return node1.nodeType === node2.nodeType && node1.tagName === node2.tagName;
-	}
-	function removeNodesBetween(startInclusive, endExclusive, ctx) {
-		while (startInclusive !== endExclusive) {
-			let tempNode = startInclusive;
-			startInclusive = startInclusive.nextSibling;
-			removeNode(tempNode, ctx);
+	const createMorphContext = (function() {
+		function createMorphContext(oldNode, newContent, config) {
+			const { persistentIds, idMap } = createIdMaps(oldNode, newContent);
+			const mergedConfig = mergeDefaults(config);
+			const morphStyle = mergedConfig.morphStyle || "outerHTML";
+			if (!["innerHTML", "outerHTML"].includes(morphStyle)) throw `Do not understand how to morph style ${morphStyle}`;
+			return {
+				target: oldNode,
+				newContent,
+				config: mergedConfig,
+				morphStyle,
+				ignoreActive: mergedConfig.ignoreActive,
+				ignoreActiveValue: mergedConfig.ignoreActiveValue,
+				restoreFocus: mergedConfig.restoreFocus,
+				idMap,
+				persistentIds,
+				pantry: createPantry(),
+				activeElementAndParents: createActiveElementAndParents(oldNode),
+				callbacks: mergedConfig.callbacks,
+				head: mergedConfig.head
+			};
 		}
-		removeIdsFromConsideration(ctx, endExclusive);
-		return endExclusive.nextSibling;
-	}
-	function findIdSetMatch(newContent, oldParent, newChild, insertionPoint, ctx) {
-		let newChildPotentialIdCount = getIdIntersectionCount(ctx, newChild, oldParent);
-		let potentialMatch = null;
-		if (newChildPotentialIdCount > 0) {
-			let potentialMatch = insertionPoint;
-			let otherMatchCount = 0;
-			while (potentialMatch != null) {
-				if (isIdSetMatch(newChild, potentialMatch, ctx)) return potentialMatch;
-				otherMatchCount += getIdIntersectionCount(ctx, potentialMatch, newContent);
-				if (otherMatchCount > newChildPotentialIdCount) return null;
-				potentialMatch = potentialMatch.nextSibling;
+		function mergeDefaults(config) {
+			let finalConfig = Object.assign({}, defaults);
+			Object.assign(finalConfig, config);
+			finalConfig.callbacks = Object.assign({}, defaults.callbacks, config.callbacks);
+			finalConfig.head = Object.assign({}, defaults.head, config.head);
+			return finalConfig;
+		}
+		function createPantry() {
+			const pantry = document.createElement("div");
+			pantry.hidden = true;
+			document.body.insertAdjacentElement("afterend", pantry);
+			return pantry;
+		}
+		function createActiveElementAndParents(oldNode) {
+			let activeElementAndParents = [];
+			let elt = document.activeElement;
+			if (elt?.tagName !== "BODY" && oldNode.contains(elt)) while (elt) {
+				activeElementAndParents.push(elt);
+				if (elt === oldNode) break;
+				elt = elt.parentElement;
 			}
+			return activeElementAndParents;
 		}
-		return potentialMatch;
-	}
-	function findSoftMatch(newContent, oldParent, newChild, insertionPoint, ctx) {
-		let potentialSoftMatch = insertionPoint;
-		let nextSibling = newChild.nextSibling;
-		let siblingSoftMatchCount = 0;
-		while (potentialSoftMatch != null) {
-			if (getIdIntersectionCount(ctx, potentialSoftMatch, newContent) > 0) return null;
-			if (isSoftMatch(newChild, potentialSoftMatch)) return potentialSoftMatch;
-			if (isSoftMatch(nextSibling, potentialSoftMatch)) {
-				siblingSoftMatchCount++;
-				nextSibling = nextSibling.nextSibling;
-				if (siblingSoftMatchCount >= 2) return null;
-			}
-			potentialSoftMatch = potentialSoftMatch.nextSibling;
+		function findIdElements(root) {
+			let elements = Array.from(root.querySelectorAll("[id]"));
+			if (root.getAttribute?.("id")) elements.push(root);
+			return elements;
 		}
-		return potentialSoftMatch;
-	}
-	function parseContent(newContent) {
-		let parser = new DOMParser();
-		let contentWithSvgsRemoved = newContent.replace(/<svg(\s[^>]*>|>)([\s\S]*?)<\/svg>/gim, "");
-		if (contentWithSvgsRemoved.match(/<\/html>/) || contentWithSvgsRemoved.match(/<\/head>/) || contentWithSvgsRemoved.match(/<\/body>/)) {
-			let content = parser.parseFromString(newContent, "text/html");
-			if (contentWithSvgsRemoved.match(/<\/html>/)) {
-				content.generatedByIdiomorph = true;
-				return content;
-			} else {
-				let htmlElement = content.firstChild;
-				if (htmlElement) {
-					htmlElement.generatedByIdiomorph = true;
-					return htmlElement;
-				} else return null;
-			}
-		} else {
-			let content = parser.parseFromString("<body><template>" + newContent + "</template></body>", "text/html").body.querySelector("template").content;
-			content.generatedByIdiomorph = true;
-			return content;
-		}
-	}
-	function normalizeContent(newContent) {
-		if (newContent == null) return document.createElement("div");
-		else if (newContent.generatedByIdiomorph) return newContent;
-		else if (newContent instanceof Node) {
-			const dummyParent = document.createElement("div");
-			dummyParent.append(newContent);
-			return dummyParent;
-		} else {
-			const dummyParent = document.createElement("div");
-			for (const elt of [...newContent]) dummyParent.append(elt);
-			return dummyParent;
-		}
-	}
-	function insertSiblings(previousSibling, morphedNode, nextSibling) {
-		let stack = [];
-		let added = [];
-		while (previousSibling != null) {
-			stack.push(previousSibling);
-			previousSibling = previousSibling.previousSibling;
-		}
-		while (stack.length > 0) {
-			let node = stack.pop();
-			added.push(node);
-			morphedNode.parentElement.insertBefore(node, morphedNode);
-		}
-		added.push(morphedNode);
-		while (nextSibling != null) {
-			stack.push(nextSibling);
-			added.push(nextSibling);
-			nextSibling = nextSibling.nextSibling;
-		}
-		while (stack.length > 0) morphedNode.parentElement.insertBefore(stack.pop(), morphedNode.nextSibling);
-		return added;
-	}
-	function findBestNodeMatch(newContent, oldNode, ctx) {
-		let currentElement;
-		currentElement = newContent.firstChild;
-		let bestElement = currentElement;
-		let score = 0;
-		while (currentElement) {
-			let newScore = scoreElement(currentElement, oldNode, ctx);
-			if (newScore > score) {
-				bestElement = currentElement;
-				score = newScore;
-			}
-			currentElement = currentElement.nextSibling;
-		}
-		return bestElement;
-	}
-	function scoreElement(node1, node2, ctx) {
-		if (isSoftMatch(node1, node2)) return .5 + getIdIntersectionCount(ctx, node1, node2);
-		return 0;
-	}
-	function removeNode(tempNode, ctx) {
-		removeIdsFromConsideration(ctx, tempNode);
-		if (ctx.callbacks.beforeNodeRemoved(tempNode) === false) return;
-		tempNode.remove();
-		ctx.callbacks.afterNodeRemoved(tempNode);
-	}
-	function isIdInConsideration(ctx, id) {
-		return !ctx.deadIds.has(id);
-	}
-	function idIsWithinNode(ctx, id, targetNode) {
-		return (ctx.idMap.get(targetNode) || EMPTY_SET).has(id);
-	}
-	function removeIdsFromConsideration(ctx, node) {
-		let idSet = ctx.idMap.get(node) || EMPTY_SET;
-		for (const id of idSet) ctx.deadIds.add(id);
-	}
-	function getIdIntersectionCount(ctx, node1, node2) {
-		let sourceSet = ctx.idMap.get(node1) || EMPTY_SET;
-		let matchCount = 0;
-		for (const id of sourceSet) if (isIdInConsideration(ctx, id) && idIsWithinNode(ctx, id, node2)) ++matchCount;
-		return matchCount;
-	}
-	function populateIdMapForNode(node, idMap) {
-		let nodeParent = node.parentElement;
-		let idElements = node.querySelectorAll("[id]");
-		for (const elt of idElements) {
-			let current = elt;
-			while (current !== nodeParent && current != null) {
-				let idSet = idMap.get(current);
-				if (idSet == null) {
-					idSet = /* @__PURE__ */ new Set();
-					idMap.set(current, idSet);
+		function populateIdMapWithTree(idMap, persistentIds, root, elements) {
+			for (const elt of elements) {
+				const id = elt.getAttribute("id");
+				if (persistentIds.has(id)) {
+					let current = elt;
+					while (current) {
+						let idSet = idMap.get(current);
+						if (idSet == null) {
+							idSet = /* @__PURE__ */ new Set();
+							idMap.set(current, idSet);
+						}
+						idSet.add(id);
+						if (current === root) break;
+						current = current.parentElement;
+					}
 				}
-				idSet.add(elt.id);
-				current = current.parentElement;
 			}
 		}
-	}
-	function createIdMap(oldContent, newContent) {
-		let idMap = /* @__PURE__ */ new Map();
-		populateIdMapForNode(oldContent, idMap);
-		populateIdMapForNode(newContent, idMap);
-		return idMap;
-	}
+		function createIdMaps(oldContent, newContent) {
+			const oldIdElements = findIdElements(oldContent);
+			const newIdElements = findIdElements(newContent);
+			const persistentIds = createPersistentIds(oldIdElements, newIdElements);
+			let idMap = /* @__PURE__ */ new Map();
+			populateIdMapWithTree(idMap, persistentIds, oldContent, oldIdElements);
+			populateIdMapWithTree(idMap, persistentIds, newContent.__idiomorphRoot || newContent, newIdElements);
+			return {
+				persistentIds,
+				idMap
+			};
+		}
+		function createPersistentIds(oldIdElements, newIdElements) {
+			let duplicateIds = /* @__PURE__ */ new Set();
+			let oldIdTagNameMap = /* @__PURE__ */ new Map();
+			for (const { id, tagName } of oldIdElements) if (oldIdTagNameMap.has(id)) duplicateIds.add(id);
+			else oldIdTagNameMap.set(id, tagName);
+			let persistentIds = /* @__PURE__ */ new Set();
+			for (const { id, tagName } of newIdElements) if (persistentIds.has(id)) duplicateIds.add(id);
+			else if (oldIdTagNameMap.get(id) === tagName) persistentIds.add(id);
+			for (const id of duplicateIds) persistentIds.delete(id);
+			return persistentIds;
+		}
+		return createMorphContext;
+	})();
+	const { normalizeElement, normalizeParent } = (function() {
+		const generatedByIdiomorph = /* @__PURE__ */ new WeakSet();
+		function normalizeElement(content) {
+			if (content instanceof Document) return content.documentElement;
+			else return content;
+		}
+		function normalizeParent(newContent) {
+			if (newContent == null) return document.createElement("div");
+			else if (typeof newContent === "string") return normalizeParent(parseContent(newContent));
+			else if (generatedByIdiomorph.has(newContent)) return newContent;
+			else if (newContent instanceof Node) {
+				if (newContent.parentNode) return new SlicedParentNode(newContent);
+				else {
+					const dummyParent = document.createElement("div");
+					dummyParent.append(newContent);
+					return dummyParent;
+				}
+			} else {
+				const dummyParent = document.createElement("div");
+				for (const elt of [...newContent]) dummyParent.append(elt);
+				return dummyParent;
+			}
+		}
+		class SlicedParentNode {
+			constructor(node) {
+				this.originalNode = node;
+				this.realParentNode = node.parentNode;
+				this.previousSibling = node.previousSibling;
+				this.nextSibling = node.nextSibling;
+			}
+			get childNodes() {
+				const nodes = [];
+				let cursor = this.previousSibling ? this.previousSibling.nextSibling : this.realParentNode.firstChild;
+				while (cursor && cursor != this.nextSibling) {
+					nodes.push(cursor);
+					cursor = cursor.nextSibling;
+				}
+				return nodes;
+			}
+			querySelectorAll(selector) {
+				return this.childNodes.reduce((results, node) => {
+					if (node instanceof Element) {
+						if (node.matches(selector)) results.push(node);
+						const nodeList = node.querySelectorAll(selector);
+						for (let i = 0; i < nodeList.length; i++) results.push(nodeList[i]);
+					}
+					return results;
+				}, []);
+			}
+			insertBefore(node, referenceNode) {
+				return this.realParentNode.insertBefore(node, referenceNode);
+			}
+			moveBefore(node, referenceNode) {
+				return this.realParentNode.moveBefore(node, referenceNode);
+			}
+			get __idiomorphRoot() {
+				return this.originalNode;
+			}
+		}
+		function parseContent(newContent) {
+			let parser = new DOMParser();
+			let contentWithSvgsRemoved = newContent.replace(/<svg(\s[^>]*>|>)([\s\S]*?)<\/svg>/gim, "");
+			if (contentWithSvgsRemoved.match(/<\/html>/) || contentWithSvgsRemoved.match(/<\/head>/) || contentWithSvgsRemoved.match(/<\/body>/)) {
+				let content = parser.parseFromString(newContent, "text/html");
+				if (contentWithSvgsRemoved.match(/<\/html>/)) {
+					generatedByIdiomorph.add(content);
+					return content;
+				} else {
+					let htmlElement = content.firstChild;
+					if (htmlElement) generatedByIdiomorph.add(htmlElement);
+					return htmlElement;
+				}
+			} else {
+				let content = parser.parseFromString("<body><template>" + newContent + "</template></body>", "text/html").body.querySelector("template").content;
+				generatedByIdiomorph.add(content);
+				return content;
+			}
+		}
+		return {
+			normalizeElement,
+			normalizeParent
+		};
+	})();
 	return {
 		morph,
 		defaults
 	};
 })();
+const REFLECTED_VALUE_TAG_NAMES = /* @__PURE__ */ new Set([
+	"BUTTON",
+	"DATA",
+	"LI",
+	"METER",
+	"OPTION",
+	"PROGRESS"
+]);
 function normalizeAttributesForComparison(element) {
 	if (!(element instanceof HTMLInputElement && element.type === "file")) {
 		if ("value" in element) element.setAttribute("value", element.value);
 		else if (element.hasAttribute("value")) element.setAttribute("value", "");
 	}
-	Array.from(element.children).forEach((child) => {
-		normalizeAttributesForComparison(child);
-	});
+	for (let child = element.firstElementChild; child !== null; child = child.nextElementSibling) normalizeAttributesForComparison(child);
 }
+function areNodesEqualAfterNormalization(fromEl, toEl) {
+	const comparison = compareFieldValues(fromEl, toEl);
+	if (comparison !== null) return comparison;
+	const normalizedFromEl = cloneHTMLElement(fromEl);
+	normalizeAttributesForComparison(normalizedFromEl);
+	const normalizedToEl = cloneHTMLElement(toEl);
+	normalizeAttributesForComparison(normalizedToEl);
+	return normalizedFromEl.isEqualNode(normalizedToEl);
+}
+const compareFieldValues = (fromEl, toEl) => {
+	const fromElements = fromEl.querySelectorAll("*");
+	let toElements = null;
+	for (let i = -1; i < fromElements.length; i++) {
+		const from = i === -1 ? fromEl : fromElements[i];
+		if (!("value" in from) || REFLECTED_VALUE_TAG_NAMES.has(from.tagName)) continue;
+		const isInput = from instanceof HTMLInputElement;
+		if (!isInput && !(from instanceof HTMLTextAreaElement)) return null;
+		if (isInput && from.type === "file") continue;
+		if (toElements === null) toElements = toEl.querySelectorAll("*");
+		const to = i === -1 ? toEl : toElements[i];
+		if (from.value !== to.value) return false;
+	}
+	return true;
+};
 const syncAttributes = (fromEl, toEl) => {
 	for (let i = 0; i < fromEl.attributes.length; i++) {
 		const attr = fromEl.attributes[i];
 		toEl.setAttribute(attr.name, attr.value);
 	}
 };
-function executeMorphdom(rootFromElement, rootToElement, modifiedFieldElements, getElementValue, externalMutationTracker) {
-	const originalElementIdsToSwapAfter = [];
-	const originalElementsToPreserve = /* @__PURE__ */ new Map();
-	const markElementAsNeedingPostMorphSwap = (id, replaceWithClone) => {
-		const oldElement = originalElementsToPreserve.get(id);
-		if (!(oldElement instanceof HTMLElement)) throw new Error(`Original element with id ${id} not found`);
-		originalElementIdsToSwapAfter.push(id);
-		if (!replaceWithClone) return null;
-		const clonedOldElement = cloneHTMLElement(oldElement);
-		oldElement.replaceWith(clonedOldElement);
-		return clonedOldElement;
-	};
-	rootToElement.querySelectorAll("[data-live-preserve]").forEach((newElement) => {
-		const id = newElement.id;
-		if (!id) throw new Error("The data-live-preserve attribute requires an id attribute to be set on the element");
-		const oldElement = rootFromElement.querySelector(`#${id}`);
-		if (!(oldElement instanceof HTMLElement)) throw new Error(`The element with id "${id}" was not found in the original HTML`);
-		newElement.removeAttribute("data-live-preserve");
-		originalElementsToPreserve.set(id, oldElement);
-		syncAttributes(newElement, oldElement);
-	});
-	Idiomorph.morph(rootFromElement, rootToElement, { callbacks: {
-		beforeNodeMorphed: (fromEl, toEl) => {
-			if (!(fromEl instanceof Element) || !(toEl instanceof Element)) return true;
-			if (fromEl === rootFromElement) return true;
-			if (fromEl.id && originalElementsToPreserve.has(fromEl.id)) {
-				if (fromEl.id === toEl.id) return false;
-				const clonedFromEl = markElementAsNeedingPostMorphSwap(fromEl.id, true);
-				if (!clonedFromEl) throw new Error("missing clone");
-				Idiomorph.morph(clonedFromEl, toEl);
-				return false;
-			}
-			if (fromEl instanceof HTMLElement && toEl instanceof HTMLElement) {
-				if (typeof fromEl.__x !== "undefined") {
-					if (!window.Alpine) throw new Error("Unable to access Alpine.js though the global window.Alpine variable. Please make sure Alpine.js is loaded before Symfony UX LiveComponent.");
-					if (typeof window.Alpine.morph !== "function") throw new Error("Unable to access Alpine.js morph function. Please make sure the Alpine.js Morph plugin is installed and loaded, see https://alpinejs.dev/plugins/morph for more information.");
-					window.Alpine.morph(fromEl.__x, toEl);
-				}
-				if (externalMutationTracker.wasElementAdded(fromEl)) {
-					fromEl.insertAdjacentElement("afterend", toEl);
+const setId = (element, id) => {
+	if (id === null) element.removeAttribute("id");
+	else element.setAttribute("id", id);
+};
+function executeMorphdom(rootFromElement, rootToElement, modifiedFieldElements, getElementValue, externalMutationTracker, childComponents = []) {
+	const externallyChangedIds = /* @__PURE__ */ new Map();
+	try {
+		for (const [element, originalId] of externalMutationTracker.getOriginalIds()) {
+			externallyChangedIds.set(element, element.getAttribute("id"));
+			setId(element, originalId);
+		}
+		for (const { element, id } of childComponents) if (id && element.getAttribute("id") !== id) {
+			externallyChangedIds.set(element, element.getAttribute("id"));
+			setId(element, id);
+		}
+		const originalElementIdsToSwapAfter = [];
+		const originalElementsToPreserve = /* @__PURE__ */ new Map();
+		const markElementAsNeedingPostMorphSwap = (id, replaceWithClone) => {
+			const oldElement = originalElementsToPreserve.get(id);
+			if (!(oldElement instanceof HTMLElement)) throw new Error(`Original element with id ${id} not found`);
+			originalElementIdsToSwapAfter.push(id);
+			if (!replaceWithClone) return null;
+			const clonedOldElement = cloneHTMLElement(oldElement);
+			oldElement.replaceWith(clonedOldElement);
+			return clonedOldElement;
+		};
+		rootToElement.querySelectorAll("[data-live-preserve]").forEach((newElement) => {
+			const id = newElement.getAttribute("id");
+			if (!id) throw new Error("The data-live-preserve attribute requires an id attribute to be set on the element");
+			const oldElement = rootFromElement.querySelector(`#${CSS.escape(id)}`);
+			if (!(oldElement instanceof HTMLElement)) throw new Error(`The element with id "${id}" was not found in the original HTML`);
+			newElement.removeAttribute("data-live-preserve");
+			originalElementsToPreserve.set(id, oldElement);
+			syncAttributes(newElement, oldElement);
+		});
+		Idiomorph.morph(rootFromElement, rootToElement, { callbacks: {
+			beforeNodeMorphed: (fromEl, toEl) => {
+				if (!(fromEl instanceof Element) || !(toEl instanceof Element)) return true;
+				if (fromEl === rootFromElement) return true;
+				const fromId = fromEl.getAttribute("id");
+				if (fromId && originalElementsToPreserve.has(fromId)) {
+					if (fromId === toEl.getAttribute("id")) return false;
+					const clonedFromEl = markElementAsNeedingPostMorphSwap(fromId, true);
+					if (!clonedFromEl) throw new Error("missing clone");
+					Idiomorph.morph(clonedFromEl, toEl);
 					return false;
 				}
-				if (modifiedFieldElements.includes(fromEl)) setValueOnElement(toEl, getElementValue(fromEl));
-				if (fromEl === document.activeElement && fromEl !== document.body && null !== getModelDirectiveFromElement(fromEl, false)) setValueOnElement(toEl, getElementValue(fromEl));
-				const elementChanges = externalMutationTracker.getChangedElement(fromEl);
-				if (elementChanges) elementChanges.applyToElement(toEl);
-				if (fromEl.nodeName.toUpperCase() !== "OPTION" && fromEl.isEqualNode(toEl)) {
-					const normalizedFromEl = cloneHTMLElement(fromEl);
-					normalizeAttributesForComparison(normalizedFromEl);
-					const normalizedToEl = cloneHTMLElement(toEl);
-					normalizeAttributesForComparison(normalizedToEl);
-					if (normalizedFromEl.isEqualNode(normalizedToEl)) return false;
+				if (fromEl instanceof HTMLElement && toEl instanceof HTMLElement) {
+					if (typeof fromEl.__x !== "undefined") {
+						if (!window.Alpine) throw new Error("Unable to access Alpine.js though the global window.Alpine variable. Please make sure Alpine.js is loaded before Symfony UX LiveComponent.");
+						if (typeof window.Alpine.morph !== "function") throw new Error("Unable to access Alpine.js morph function. Please make sure the Alpine.js Morph plugin is installed and loaded, see https://alpinejs.dev/plugins/morph for more information.");
+						window.Alpine.morph(fromEl.__x, toEl);
+					}
+					if (externalMutationTracker.wasElementAdded(fromEl)) {
+						const id = fromEl.getAttribute("id");
+						if (id && id === toEl.getAttribute("id")) return false;
+						toEl.before(document.createComment(""));
+						return false;
+					}
+					if (modifiedFieldElements.includes(fromEl)) setValueOnElement(toEl, getElementValue(fromEl));
+					if (fromEl === document.activeElement && fromEl !== document.body && null !== getModelDirectiveFromElement(fromEl, false)) setValueOnElement(toEl, getElementValue(fromEl));
+					const elementChanges = externalMutationTracker.getChangedElement(fromEl);
+					if (elementChanges) {
+						const serverId = toEl.getAttribute("id");
+						elementChanges.applyToElement(toEl);
+						if (externallyChangedIds.has(fromEl)) setId(toEl, serverId);
+					}
+					if (fromEl.nodeName.toUpperCase() !== "OPTION" && fromEl.isEqualNode(toEl)) {
+						if (areNodesEqualAfterNormalization(fromEl, toEl)) return false;
+					}
 				}
+				if (fromEl.hasAttribute("data-skip-morph") || fromId && fromId !== toEl.getAttribute("id")) {
+					fromEl.innerHTML = toEl.innerHTML;
+					return true;
+				}
+				if (fromEl.parentElement?.hasAttribute("data-skip-morph")) return false;
+				return !fromEl.hasAttribute("data-live-ignore");
+			},
+			beforeAttributeUpdated(attributeName, element, mutationType) {
+				if (attributeName !== "value" || mutationType !== "remove") return true;
+				if (["checkbox", "radio"].includes(element.type)) return true;
+				return !(modifiedFieldElements.includes(element) || element === document.activeElement && null !== getModelDirectiveFromElement(element, false));
+			},
+			beforeNodeRemoved(node) {
+				if (!(node instanceof HTMLElement)) return true;
+				const id = node.getAttribute("id");
+				if (id && originalElementsToPreserve.has(id)) {
+					markElementAsNeedingPostMorphSwap(id, false);
+					return true;
+				}
+				if (externalMutationTracker.wasElementAdded(node)) return false;
+				return !node.hasAttribute("data-live-ignore");
 			}
-			if (fromEl.hasAttribute("data-skip-morph") || fromEl.id && fromEl.id !== toEl.id) {
-				fromEl.innerHTML = toEl.innerHTML;
-				return true;
-			}
-			if (fromEl.parentElement?.hasAttribute("data-skip-morph")) return false;
-			return !fromEl.hasAttribute("data-live-ignore");
-		},
-		beforeNodeRemoved(node) {
-			if (!(node instanceof HTMLElement)) return true;
-			if (node.id && originalElementsToPreserve.has(node.id)) {
-				markElementAsNeedingPostMorphSwap(node.id, false);
-				return true;
-			}
-			if (externalMutationTracker.wasElementAdded(node)) return false;
-			return !node.hasAttribute("data-live-ignore");
-		}
-	} });
-	originalElementIdsToSwapAfter.forEach((id) => {
-		const newElement = rootFromElement.querySelector(`#${id}`);
-		const originalElement = originalElementsToPreserve.get(id);
-		if (!(newElement instanceof HTMLElement) || !(originalElement instanceof HTMLElement)) throw new Error("Missing elements.");
-		newElement.replaceWith(originalElement);
-	});
+		} });
+		originalElementIdsToSwapAfter.forEach((id) => {
+			const newElement = rootFromElement.querySelector(`#${CSS.escape(id)}`);
+			const originalElement = originalElementsToPreserve.get(id);
+			if (!(newElement instanceof HTMLElement) || !(originalElement instanceof HTMLElement)) throw new Error("Missing elements.");
+			newElement.replaceWith(originalElement);
+		});
+	} finally {
+		for (const [element, id] of externallyChangedIds) setId(element, id);
+	}
 }
 var ChangingItemsTracker_default = class {
-	constructor() {
-		this.changedItems = /* @__PURE__ */ new Map();
-		this.removedItems = /* @__PURE__ */ new Map();
-	}
+	changedItems = /* @__PURE__ */ new Map();
+	removedItems = /* @__PURE__ */ new Map();
 	setItem(itemName, newValue, previousValue) {
 		if (this.removedItems.has(itemName)) {
 			const removedRecord = this.removedItems.get(itemName);
@@ -998,12 +1176,10 @@ var ChangingItemsTracker_default = class {
 	}
 };
 var ElementChanges = class {
-	constructor() {
-		this.addedClasses = /* @__PURE__ */ new Set();
-		this.removedClasses = /* @__PURE__ */ new Set();
-		this.styleChanges = new ChangingItemsTracker_default();
-		this.attributeChanges = new ChangingItemsTracker_default();
-	}
+	addedClasses = /* @__PURE__ */ new Set();
+	removedClasses = /* @__PURE__ */ new Set();
+	styleChanges = new ChangingItemsTracker_default();
+	attributeChanges = new ChangingItemsTracker_default();
 	addClass(className) {
 		if (!this.removedClasses.delete(className)) this.addedClasses.add(className);
 	}
@@ -1062,12 +1238,16 @@ var ElementChanges = class {
 	}
 };
 var ExternalMutationTracker_default = class {
+	element;
+	shouldTrackChangeCallback;
+	mutationObserver;
+	changedElements = /* @__PURE__ */ new WeakMap();
+	changedElementsCount = 0;
+	addedElements = /* @__PURE__ */ new Set();
+	removedElements = /* @__PURE__ */ new WeakSet();
+	isStarted = false;
+	originalIds = /* @__PURE__ */ new Map();
 	constructor(element, shouldTrackChangeCallback) {
-		this.changedElements = /* @__PURE__ */ new WeakMap();
-		this.changedElementsCount = 0;
-		this.addedElements = [];
-		this.removedElements = [];
-		this.isStarted = false;
 		this.element = element;
 		this.shouldTrackChangeCallback = shouldTrackChangeCallback;
 		this.mutationObserver = new MutationObserver(this.onMutations.bind(this));
@@ -1091,21 +1271,31 @@ var ExternalMutationTracker_default = class {
 	getChangedElement(element) {
 		return this.changedElements.has(element) ? this.changedElements.get(element) : null;
 	}
+	getOriginalIds() {
+		for (const element of this.originalIds.keys()) if (!this.element.contains(element)) this.originalIds.delete(element);
+		return this.originalIds;
+	}
 	getAddedElements() {
-		return this.addedElements;
+		return [...this.addedElements];
 	}
 	wasElementAdded(element) {
-		return this.addedElements.includes(element);
+		return this.addedElements.has(element);
 	}
 	handlePendingChanges() {
 		this.onMutations(this.mutationObserver.takeRecords());
 	}
 	onMutations(mutations) {
 		const handledAttributeMutations = /* @__PURE__ */ new WeakMap();
+		const shouldTrackElement = /* @__PURE__ */ new Map();
 		for (const mutation of mutations) {
 			const element = mutation.target;
-			if (!this.shouldTrackChangeCallback(element)) continue;
 			if (this.isElementAddedByTranslation(element)) continue;
+			let isTracked = shouldTrackElement.get(element);
+			if (isTracked === void 0) {
+				isTracked = this.shouldTrackChangeCallback(element);
+				shouldTrackElement.set(element, isTracked);
+			}
+			if (!isTracked) continue;
 			let isChangeInAddedElement = false;
 			for (const addedElement of this.addedElements) if (addedElement.contains(element)) {
 				isChangeInAddedElement = true;
@@ -1122,27 +1312,26 @@ var ExternalMutationTracker_default = class {
 						this.handleAttributeMutation(mutation);
 						handledAttributeMutations.set(element, [...handledAttributeMutations.get(element), mutation.attributeName]);
 					}
-					break;
 			}
 		}
 	}
 	handleChildListMutation(mutation) {
 		mutation.addedNodes.forEach((node) => {
 			if (!(node instanceof Element)) return;
-			if (this.removedElements.includes(node)) {
-				this.removedElements.splice(this.removedElements.indexOf(node), 1);
+			if (this.removedElements.has(node)) {
+				this.removedElements.delete(node);
 				return;
 			}
 			if (this.isElementAddedByTranslation(node)) return;
-			this.addedElements.push(node);
+			this.addedElements.add(node);
 		});
 		mutation.removedNodes.forEach((node) => {
 			if (!(node instanceof Element)) return;
-			if (this.addedElements.includes(node)) {
-				this.addedElements.splice(this.addedElements.indexOf(node), 1);
+			if (this.addedElements.has(node)) {
+				this.addedElements.delete(node);
 				return;
 			}
-			this.removedElements.push(node);
+			this.removedElements.add(node);
 		});
 	}
 	handleAttributeMutation(mutation) {
@@ -1197,6 +1386,10 @@ var ExternalMutationTracker_default = class {
 	handleGenericAttributeMutation(mutation, elementChanges) {
 		const attributeName = mutation.attributeName;
 		const element = mutation.target;
+		if (attributeName === "id") {
+			if (!this.originalIds.has(element)) this.originalIds.set(element, mutation.oldValue);
+			if (element.getAttribute("id") === this.originalIds.get(element)) this.originalIds.delete(element);
+		}
 		let oldValue = mutation.oldValue;
 		let newValue = element.getAttribute(attributeName);
 		if (oldValue === attributeName) oldValue = "";
@@ -1223,12 +1416,23 @@ var ExternalMutationTracker_default = class {
 		return element.tagName === "FONT" && element.getAttribute("style") === "vertical-align: inherit;";
 	}
 };
+function isHttpUrl(url) {
+	try {
+		const { protocol } = new URL(url, window.location.href);
+		return protocol === "http:" || protocol === "https:";
+	} catch {
+		return false;
+	}
+}
 var UnsyncedInputsTracker_default = class {
+	component;
+	modelElementResolver;
+	unsyncedInputs;
+	elementEventListeners = [{
+		event: "input",
+		callback: (event) => this.handleInputEvent(event)
+	}];
 	constructor(component, modelElementResolver) {
-		this.elementEventListeners = [{
-			event: "input",
-			callback: (event) => this.handleInputEvent(event)
-		}];
 		this.component = component;
 		this.modelElementResolver = modelElementResolver;
 		this.unsyncedInputs = new UnsyncedInputContainer();
@@ -1268,9 +1472,10 @@ var UnsyncedInputsTracker_default = class {
 	}
 };
 var UnsyncedInputContainer = class {
+	unsyncedModelFields;
+	unsyncedNonModelFields = /* @__PURE__ */ new Set();
+	unsyncedModelNames = [];
 	constructor() {
-		this.unsyncedNonModelFields = [];
-		this.unsyncedModelNames = [];
 		this.unsyncedModelFields = /* @__PURE__ */ new Map();
 	}
 	add(element, modelName = null) {
@@ -1279,7 +1484,7 @@ var UnsyncedInputContainer = class {
 			if (!this.unsyncedModelNames.includes(modelName)) this.unsyncedModelNames.push(modelName);
 			return;
 		}
-		this.unsyncedNonModelFields.push(element);
+		this.unsyncedNonModelFields.add(element);
 	}
 	resetUnsyncedFields() {
 		this.unsyncedModelFields.forEach((value, key) => {
@@ -1298,29 +1503,20 @@ var UnsyncedInputContainer = class {
 	}
 };
 function getDeepData(data, propertyPath) {
-	const { currentLevelData, finalKey } = parseDeepData(data, propertyPath);
-	if (currentLevelData === void 0) return;
-	return currentLevelData[finalKey];
-}
-const parseDeepData = (data, propertyPath) => {
-	const finalData = JSON.parse(JSON.stringify(data));
-	let currentLevelData = finalData;
 	const parts = propertyPath.split(".");
+	let currentLevelData = data;
 	for (let i = 0; i < parts.length - 1; i++) currentLevelData = currentLevelData[parts[i]];
-	const finalKey = parts[parts.length - 1];
-	return {
-		currentLevelData,
-		finalData,
-		finalKey,
-		parts
-	};
-};
+	if (currentLevelData === void 0) return;
+	const value = currentLevelData[parts[parts.length - 1]];
+	if (typeof value !== "object" || value === null) return value;
+	return JSON.parse(JSON.stringify(value));
+}
 var ValueStore_default = class {
+	props = {};
+	dirtyProps = {};
+	pendingProps = {};
+	updatedPropsFromParent = {};
 	constructor(props) {
-		this.props = {};
-		this.dirtyProps = {};
-		this.pendingProps = {};
-		this.updatedPropsFromParent = {};
 		this.props = props;
 	}
 	get(name) {
@@ -1372,14 +1568,28 @@ var ValueStore_default = class {
 	}
 };
 var Component = class {
+	element;
+	name;
+	listeners;
+	backend;
+	elementDriver;
+	id;
+	fingerprint = "";
+	valueStore;
+	unsyncedInputsTracker;
+	hooks;
+	defaultDebounce = 150;
+	backendRequest = null;
+	pendingActions = [];
+	pendingFiles = {};
+	isRequestPending = false;
+	isRenderRequested = false;
+	isRemoved = false;
+	requestDebounceTimeout = null;
+	nextRequestPromise;
+	nextRequestPromiseResolve;
+	externalMutationTracker;
 	constructor(element, name, props, listeners, id, backend, elementDriver) {
-		this.fingerprint = "";
-		this.defaultDebounce = 150;
-		this.backendRequest = null;
-		this.pendingActions = [];
-		this.pendingFiles = {};
-		this.isRequestPending = false;
-		this.requestDebounceTimeout = null;
 		this.element = element;
 		this.name = name;
 		this.backend = backend;
@@ -1396,6 +1606,11 @@ var Component = class {
 		this.resetPromise();
 		this.externalMutationTracker = new ExternalMutationTracker_default(this.element, (element) => elementBelongsToThisComponent(element, this));
 		this.externalMutationTracker.start();
+	}
+	getOriginalId() {
+		this.externalMutationTracker.handlePendingChanges();
+		const originalIds = this.externalMutationTracker.getOriginalIds();
+		return originalIds.has(this.element) ? originalIds.get(this.element) : this.element.getAttribute("id");
 	}
 	addPlugin(plugin) {
 		plugin.attachToComponent(this);
@@ -1426,7 +1641,10 @@ var Component = class {
 		const isChanged = this.valueStore.set(modelName, value);
 		this.hooks.triggerHook("model:set", model, value, this);
 		this.unsyncedInputsTracker.markModelAsSynced(modelName);
-		if (reRender && isChanged) this.debouncedStartRequest(debounce);
+		if (reRender && isChanged) {
+			this.isRenderRequested = true;
+			this.debouncedStartRequest(debounce);
+		}
 		return promise;
 	}
 	getData(model) {
@@ -1448,6 +1666,7 @@ var Component = class {
 	}
 	render() {
 		const promise = this.nextRequestPromise;
+		this.isRenderRequested = true;
 		this.tryStartingRequest();
 		return promise;
 	}
@@ -1477,7 +1696,21 @@ var Component = class {
 	isTurboEnabled() {
 		return typeof Turbo !== "undefined" && !this.element.closest("[data-turbo=\"false\"]");
 	}
+	removeFromPage() {
+		this.isRemoved = true;
+		this.disconnect();
+		const element = this.element;
+		for (const name of element.getAttributeNames()) if (name.startsWith("data-live-") && name.endsWith("-value")) element.removeAttribute(name);
+		element.setAttribute("data-live-removing", "");
+		requestAnimationFrame(() => {
+			const animations = (element.getAnimations?.({ subtree: true }) ?? []).filter((animation) => animation.effect?.getComputedTiming().endTime !== Number.POSITIVE_INFINITY);
+			Promise.allSettled(animations.map((animation) => animation.finished)).then(() => {
+				element.remove();
+			});
+		});
+	}
 	tryStartingRequest() {
+		if (this.isRemoved) return;
 		if (!this.backendRequest) {
 			this.performRequest();
 			return;
@@ -1503,26 +1736,48 @@ var Component = class {
 		this.hooks.triggerHook("request:started", requestConfig);
 		this.backendRequest = this.backend.makeRequest(requestConfig.props, requestConfig.actions, requestConfig.updated, requestConfig.children, requestConfig.updatedPropsFromParent, requestConfig.files);
 		this.hooks.triggerHook("loading.state:started", this.element, this.backendRequest);
+		const historyEntryKey = this.getCurrentHistoryEntryKey();
+		const requestUrl = window.location.pathname + window.location.search;
 		this.pendingActions = remainingActions;
 		this.valueStore.flushDirtyPropsToPending();
 		this.isRequestPending = remainingActions.length > 0;
+		const isRenderRequested = this.isRenderRequested;
+		this.isRenderRequested = false;
 		this.backendRequest.promise.then(async (response) => {
 			const backendResponse = new BackendResponse_default(response);
-			const html = await backendResponse.getBody();
-			for (const input of Object.values(this.pendingFiles)) input.value = "";
 			const headers = backendResponse.response.headers;
-			if (!headers.get("Content-Type")?.includes("application/vnd.live-component+html") && !headers.get("X-Live-Redirect")) {
+			for (const input of Object.values(this.pendingFiles)) input.value = "";
+			const html = await backendResponse.getBody();
+			if (!headers.get("Content-Type")?.includes("application/vnd.live-component+html") && !headers.get("X-Live-Redirect") && !headers.has("X-Live-Remove")) {
 				const controls = { displayError: true };
 				this.valueStore.pushPendingPropsBackToDirty();
+				this.isRenderRequested ||= isRenderRequested;
+				this.hooks.triggerHook("loading.state:finished", this.element);
 				this.hooks.triggerHook("response:error", backendResponse, controls);
-				if (controls.displayError) this.renderError(html);
+				if (controls.displayError) this.renderError(html, backendResponse.isHtmlPage());
 				this.backendRequest = null;
 				thisPromiseResolve(backendResponse);
+				if (this.isRequestPending) {
+					this.isRequestPending = false;
+					this.performRequest();
+				}
+				return response;
+			}
+			if (backendResponse.isRemoved()) {
+				this.isRemoved = true;
+				this.processRerender(html, backendResponse);
+				this.backendRequest = null;
+				thisPromiseResolve(backendResponse);
+				this.removeFromPage();
 				return response;
 			}
 			const liveUrl = backendResponse.getLiveUrl();
-			if (liveUrl) history.replaceState(history.state, "", new URL(liveUrl + window.location.hash, window.location.origin));
+			if (liveUrl && this.element.isConnected && this.isOnSamePage(historyEntryKey, requestUrl)) history.replaceState(history.state, "", new URL(liveUrl + window.location.hash, window.location.origin));
 			this.processRerender(html, backendResponse);
+			if (isRenderRequested && backendResponse.isRenderSkipped()) {
+				this.isRenderRequested = true;
+				this.isRequestPending = true;
+			}
 			this.backendRequest = null;
 			thisPromiseResolve(backendResponse);
 			if (this.isRequestPending) {
@@ -1536,9 +1791,11 @@ var Component = class {
 		const controls = { shouldRender: true };
 		this.hooks.triggerHook("render:started", html, backendResponse, controls);
 		if (!controls.shouldRender) return;
-		if (backendResponse.response.headers.get("Location")) {
-			if (this.isTurboEnabled()) Turbo.visit(backendResponse.response.headers.get("Location"));
-			else window.location.href = backendResponse.response.headers.get("Location") || "";
+		const redirectUrl = backendResponse.response.headers.get("Location");
+		if (redirectUrl) {
+			if (!isHttpUrl(redirectUrl)) throw new Error(`Redirecting to "${redirectUrl}" is not allowed: only HTTP and HTTPS URLs are.`);
+			if (this.isTurboEnabled()) Turbo.visit(redirectUrl);
+			else window.location.href = redirectUrl;
 			return;
 		}
 		this.hooks.triggerHook("loading.state:finished", this.element);
@@ -1556,7 +1813,8 @@ var Component = class {
 		}
 		this.externalMutationTracker.handlePendingChanges();
 		this.externalMutationTracker.stop();
-		executeMorphdom(this.element, newElement, this.unsyncedInputsTracker.getUnsyncedInputs(), (element) => getValueFromElement(element, this.valueStore), this.externalMutationTracker);
+		if (backendResponse.isRenderSkipped()) this.applyValuesOfSkippedRender(newElement);
+		else executeMorphdom(this.element, newElement, this.unsyncedInputsTracker.getUnsyncedInputs(), (element) => getValueFromElement(element, this.valueStore), this.externalMutationTracker, findChildren(this));
 		this.externalMutationTracker.start();
 		const newProps = this.elementDriver.getComponentProps();
 		this.valueStore.reinitializeAllProps(newProps);
@@ -1582,7 +1840,26 @@ var Component = class {
 				bubbles: true
 			}));
 		});
+		try {
+			const downloadUrl = backendResponse.getDownloadUrl();
+			const download = backendResponse.getDownload();
+			if (downloadUrl) triggerDownload({ url: downloadUrl });
+			else if (download) triggerDownload(download);
+		} catch (error) {
+			console.error("Could not start the download:", error);
+		}
 		this.hooks.triggerHook("render:finished", this);
+	}
+	applyValuesOfSkippedRender(newElement) {
+		for (const name of [
+			"data-live-props-value",
+			"data-live-events-to-emit-value",
+			"data-live-events-to-dispatch-value"
+		]) {
+			const value = newElement.getAttribute(name);
+			if (null === value) this.element.removeAttribute(name);
+			else this.element.setAttribute(name, value);
+		}
 	}
 	calculateDebounce(debounce) {
 		if (debounce === true) return this.defaultDebounce;
@@ -1598,10 +1875,10 @@ var Component = class {
 	debouncedStartRequest(debounce) {
 		this.clearRequestDebounceTimeout();
 		this.requestDebounceTimeout = window.setTimeout(() => {
-			this.render();
+			this.tryStartingRequest();
 		}, this.calculateDebounce(debounce));
 	}
-	renderError(html) {
+	renderError(html, isHtmlPage) {
 		let modal = document.getElementById("live-component-error");
 		if (modal) modal.innerHTML = "";
 		else {
@@ -1625,12 +1902,15 @@ var Component = class {
 		document.body.prepend(modal);
 		document.body.style.overflow = "hidden";
 		if (iframe.contentWindow) {
-			iframe.contentWindow.document.open();
-			iframe.contentWindow.document.write(html);
-			iframe.contentWindow.document.close();
+			const errorDocument = iframe.contentWindow.document;
+			errorDocument.open();
+			errorDocument.write(isHtmlPage ? html : "<pre></pre>");
+			errorDocument.close();
+			const pre = isHtmlPage ? null : errorDocument.querySelector("pre");
+			if (pre) pre.textContent = html;
 		}
 		const closeModal = (modal) => {
-			if (modal) modal.outerHTML = "";
+			modal?.remove();
 			document.body.style.overflow = "visible";
 		};
 		modal.addEventListener("click", () => closeModal(modal));
@@ -1648,6 +1928,13 @@ var Component = class {
 	_updateFromParentProps(props) {
 		if (this.valueStore.storeNewPropsFromParent(props)) this.render();
 	}
+	getCurrentHistoryEntryKey() {
+		return window.navigation?.currentEntry?.key ?? null;
+	}
+	isOnSamePage(historyEntryKey, requestUrl) {
+		if (this.getCurrentHistoryEntryKey() === historyEntryKey) return true;
+		return window.location.pathname + window.location.search === requestUrl;
+	}
 };
 function proxifyComponent(component) {
 	return new Proxy(component, {
@@ -1662,6 +1949,7 @@ function proxifyComponent(component) {
 				return Reflect.get(component, prop);
 			}
 			if (component.valueStore.has(prop)) return component.getData(prop);
+			if ("toJSON" === prop || "then" === prop) return;
 			return (args) => {
 				return component.action.apply(component, [prop, args]);
 			};
@@ -1676,7 +1964,24 @@ function proxifyComponent(component) {
 		}
 	});
 }
+function triggerDownload(download) {
+	const fromUrl = "url" in download;
+	const href = fromUrl ? download.url : URL.createObjectURL(download.blob);
+	const link = Object.assign(document.createElement("a"), {
+		href,
+		download: fromUrl ? "" : download.filename,
+		style: "display: none"
+	});
+	if (link.protocol === "javascript:") throw new Error("JavaScript download URLs are not allowed.");
+	document.body.appendChild(link);
+	link.click();
+	setTimeout(() => {
+		document.body.removeChild(link);
+		if (!fromUrl) URL.revokeObjectURL(href);
+	}, 75);
+}
 var StimulusElementDriver = class {
+	controller;
 	constructor(controller) {
 		this.controller = controller;
 	}
@@ -1745,8 +2050,9 @@ function get_model_binding_default(modelDirective) {
 	};
 }
 var ChildComponentPlugin_default = class {
+	component;
+	parentModelBindings = [];
 	constructor(component) {
-		this.parentModelBindings = [];
 		this.component = component;
 		const modelDirectives = getAllModelDirectiveFromElements(this.component.element);
 		this.parentModelBindings = modelDirectives.map(get_model_binding_default);
@@ -1763,6 +2069,7 @@ var ChildComponentPlugin_default = class {
 		const fingerprints = {};
 		this.getChildren().forEach((child) => {
 			if (!child.id) throw new Error("missing id");
+			if (this.isInsideSkipMorphElement(child)) return;
 			fingerprints[child.id] = {
 				fingerprint: child.fingerprint,
 				tag: child.element.tagName.toLowerCase()
@@ -1781,11 +2088,13 @@ var ChildComponentPlugin_default = class {
 	getChildren() {
 		return findChildren(this.component);
 	}
+	isInsideSkipMorphElement(child) {
+		const skipMorphElement = child.element.parentElement?.closest("[data-skip-morph]");
+		return !!skipMorphElement && skipMorphElement !== this.component.element && this.component.element.contains(skipMorphElement);
+	}
 };
 var LazyPlugin_default = class {
-	constructor() {
-		this.intersectionObserver = null;
-	}
+	intersectionObserver = null;
 	attachToComponent(component) {
 		if ("lazy" !== component.element.attributes.getNamedItem("loading")?.value) return;
 		component.on("connect", () => {
@@ -1806,6 +2115,30 @@ var LazyPlugin_default = class {
 		});
 		return this.intersectionObserver;
 	}
+};
+const validModifiers = /* @__PURE__ */ new Map();
+validModifiers.set("delay", (modifier, _directive, isLoading, modifiers) => {
+	if (!isLoading) return;
+	modifiers.delay = modifier.value ? Number.parseInt(modifier.value) : 200;
+});
+validModifiers.set("action", (modifier, directive, _isLoading, modifiers) => {
+	if (!modifier.value) throw new Error(`The "action" in data-loading must have an action name - e.g. action(foo). It's missing for "${directive.getString()}"`);
+	modifiers.targetedActions.push(modifier.value);
+});
+validModifiers.set("model", (modifier, directive, _isLoading, modifiers) => {
+	if (!modifier.value) throw new Error(`The "model" in data-loading must have an action name - e.g. model(foo). It's missing for "${directive.getString()}"`);
+	modifiers.targetedModels.push(modifier.value);
+});
+const parsedDirectives = /* @__PURE__ */ new WeakMap();
+const getDirectives = (element, raw) => {
+	const cached = parsedDirectives.get(element);
+	if (cached && cached.raw === raw) return cached.directives;
+	const directives = parseDirectives(raw);
+	parsedDirectives.set(element, {
+		raw,
+		directives
+	});
+	return directives;
 };
 var LoadingPlugin_default = class {
 	attachToComponent(component) {
@@ -1836,29 +2169,20 @@ var LoadingPlugin_default = class {
 	}
 	handleLoadingDirective(element, isLoading, directive, backendRequest) {
 		const finalAction = parseLoadingAction(directive.action, isLoading);
-		const targetedActions = [];
-		const targetedModels = [];
-		let delay = 0;
-		const validModifiers = /* @__PURE__ */ new Map();
-		validModifiers.set("delay", (modifier) => {
-			if (!isLoading) return;
-			delay = modifier.value ? Number.parseInt(modifier.value) : 200;
-		});
-		validModifiers.set("action", (modifier) => {
-			if (!modifier.value) throw new Error(`The "action" in data-loading must have an action name - e.g. action(foo). It's missing for "${directive.getString()}"`);
-			targetedActions.push(modifier.value);
-		});
-		validModifiers.set("model", (modifier) => {
-			if (!modifier.value) throw new Error(`The "model" in data-loading must have an action name - e.g. model(foo). It's missing for "${directive.getString()}"`);
-			targetedModels.push(modifier.value);
-		});
+		const modifiers = {
+			delay: 0,
+			targetedActions: [],
+			targetedModels: []
+		};
 		directive.modifiers.forEach((modifier) => {
-			if (validModifiers.has(modifier.name)) {
-				(validModifiers.get(modifier.name) ?? (() => {}))(modifier);
+			const callable = validModifiers.get(modifier.name);
+			if (callable) {
+				callable(modifier, directive, isLoading, modifiers);
 				return;
 			}
 			throw new Error(`Unknown modifier "${modifier.name}" used in data-loading="${directive.getString()}". Available modifiers are: ${Array.from(validModifiers.keys()).join(", ")}.`);
 		});
+		const { delay, targetedActions, targetedModels } = modifiers;
 		if (isLoading && targetedActions.length > 0 && backendRequest && !backendRequest.containsOneOfActions(targetedActions)) return;
 		if (isLoading && targetedModels.length > 0 && backendRequest && !backendRequest.areAnyModelsUpdated(targetedModels)) return;
 		let loadingDirective;
@@ -1899,7 +2223,7 @@ var LoadingPlugin_default = class {
 		if (element.hasAttribute("data-loading")) matchingElements = [element, ...matchingElements];
 		matchingElements.forEach((element) => {
 			if (!(element instanceof HTMLElement) && !(element instanceof SVGElement)) throw new Error("Invalid Element Type");
-			const directives = parseDirectives(element.dataset.loading || "show");
+			const directives = getDirectives(element, element.dataset.loading || "show");
 			loadingDirectives.push({
 				element,
 				directives
@@ -1943,9 +2267,7 @@ const parseLoadingAction = (action, isLoading) => {
 	throw new Error(`Unknown data-loading action "${action}"`);
 };
 var PageUnloadingPlugin_default = class {
-	constructor() {
-		this.isConnected = false;
-	}
+	isConnected = false;
 	attachToComponent(component) {
 		component.on("render:started", (html, response, controls) => {
 			if (!this.isConnected) controls.shouldRender = false;
@@ -1959,9 +2281,11 @@ var PageUnloadingPlugin_default = class {
 	}
 };
 var PollingDirector_default = class {
+	component;
+	isPollingActive = true;
+	polls;
+	pollingIntervals = [];
 	constructor(component) {
-		this.isPollingActive = true;
-		this.pollingIntervals = [];
 		this.component = component;
 	}
 	addPoll(actionName, duration) {
@@ -1983,6 +2307,7 @@ var PollingDirector_default = class {
 		this.pollingIntervals.forEach((interval) => {
 			clearInterval(interval);
 		});
+		this.pollingIntervals = [];
 	}
 	clearPolling() {
 		this.stopAllPolling();
@@ -2004,6 +2329,8 @@ var PollingDirector_default = class {
 	}
 };
 var PollingPlugin_default = class {
+	element;
+	pollingDirector;
 	attachToComponent(component) {
 		this.element = component.element;
 		this.pollingDirector = new PollingDirector_default(component);
@@ -2050,6 +2377,7 @@ var SetValueOntoModelFieldsPlugin_default = class {
 		});
 	}
 	synchronizeValueOfModelFields(component) {
+		const unsyncedModels = component.getUnsyncedModels();
 		component.element.querySelectorAll("[data-model]").forEach((element) => {
 			if (!(element instanceof HTMLElement)) throw new Error("Invalid element using data-model.");
 			if (element instanceof HTMLFormElement) return;
@@ -2057,9 +2385,23 @@ var SetValueOntoModelFieldsPlugin_default = class {
 			const modelDirective = getModelDirectiveFromElement(element);
 			if (!modelDirective) return;
 			const modelName = modelDirective.action;
-			if (component.getUnsyncedModels().includes(modelName)) return;
-			if (component.valueStore.has(modelName)) setValueOnElement(element, component.valueStore.get(modelName));
+			if (unsyncedModels.includes(modelName)) return;
+			const value = component.valueStore.get(modelName);
+			if (value !== void 0) setValueOnElement(element, value);
 			if (element instanceof HTMLSelectElement && !element.multiple) component.valueStore.set(modelName, getValueFromElement(element, component.valueStore));
+		});
+		this.synchronizeValueOfSelectsMappedViaForm(component);
+	}
+	synchronizeValueOfSelectsMappedViaForm(component) {
+		const unsyncedModels = component.getUnsyncedModels();
+		component.element.querySelectorAll("form[data-model] select[name]:not([data-model])").forEach((element) => {
+			if (!(element instanceof HTMLSelectElement) || element.multiple) return;
+			if (!elementBelongsToThisComponent(element, component)) return;
+			const modelDirective = getModelDirectiveFromElement(element, false);
+			if (!modelDirective) return;
+			const modelName = modelDirective.action;
+			if (unsyncedModels.includes(modelName) || component.valueStore.get(modelName) === void 0) return;
+			component.valueStore.set(modelName, getValueFromElement(element, component.valueStore));
 		});
 	}
 };
@@ -2078,23 +2420,66 @@ var ValidatedFieldsPlugin_default = class {
 	}
 };
 var LiveControllerDefault = class LiveControllerDefault extends Controller {
-	constructor(..._args) {
-		super(..._args);
-		this.pendingActionTriggerModelElement = null;
-		this.elementEventListeners = [{
-			event: "input",
-			callback: (event) => this.handleInputEvent(event)
-		}, {
-			event: "change",
-			callback: (event) => this.handleChangeEvent(event)
-		}];
-		this.pendingFiles = {};
-	}
+	static values = {
+		name: String,
+		url: String,
+		props: {
+			type: Object,
+			default: {}
+		},
+		propsUpdatedFromParent: {
+			type: Object,
+			default: {}
+		},
+		listeners: {
+			type: Array,
+			default: []
+		},
+		eventsToEmit: {
+			type: Array,
+			default: []
+		},
+		eventsToDispatch: {
+			type: Array,
+			default: []
+		},
+		debounce: {
+			type: Number,
+			default: 150
+		},
+		fingerprint: {
+			type: String,
+			default: ""
+		},
+		requestMethod: {
+			type: String,
+			default: "post"
+		},
+		fetchCredentials: {
+			type: String,
+			default: "same-origin"
+		}
+	};
+	proxiedComponent;
+	mutationObserver;
+	component;
+	pendingActionTriggerModelElement = null;
+	elementEventListeners = [{
+		event: "input",
+		callback: (event) => this.handleInputEvent(event)
+	}, {
+		event: "change",
+		callback: (event) => this.handleChangeEvent(event)
+	}];
+	pendingFiles = {};
+	isComponentFresh = false;
+	static backendFactory = (controller) => new Backend_default(controller.urlValue, controller.requestMethodValue, controller.fetchCredentialsValue);
 	initialize() {
 		this.mutationObserver = new MutationObserver(this.onMutations.bind(this));
 		this.createComponent();
 	}
 	connect() {
+		if (!this.isComponentFresh && JSON.stringify(this.propsValue) !== JSON.stringify(this.component.valueStore.getOriginalProps())) this.createComponent();
 		this.connectComponent();
 		this.mutationObserver.observe(this.element, { attributes: true });
 	}
@@ -2199,7 +2584,7 @@ var LiveControllerDefault = class LiveControllerDefault extends Controller {
 		return emits;
 	}
 	createComponent() {
-		const id = this.element.id || null;
+		const id = this.element.getAttribute("id") || null;
 		this.component = new Component(this.element, this.nameValue, this.propsValue, this.listenersValue, id, LiveControllerDefault.backendFactory(this), new StimulusElementDriver(this));
 		this.proxiedComponent = proxifyComponent(this.component);
 		Object.defineProperty(this.element, "__component", {
@@ -2218,8 +2603,10 @@ var LiveControllerDefault = class LiveControllerDefault extends Controller {
 		].forEach((plugin) => {
 			this.component.addPlugin(plugin);
 		});
+		this.isComponentFresh = true;
 	}
 	connectComponent() {
+		this.isComponentFresh = false;
 		this.component.connect();
 		this.mutationObserver.observe(this.element, { attributes: true });
 		this.elementEventListeners.forEach(({ event, callback }) => {
@@ -2259,8 +2646,10 @@ var LiveControllerDefault = class LiveControllerDefault extends Controller {
 		if (this.pendingActionTriggerModelElement === element) modelBinding.shouldRender = false;
 		if (eventName === "change" && modelBinding.targetEventName === "input") modelBinding.targetEventName = "change";
 		if (eventName && modelBinding.targetEventName !== eventName) return;
-		if (false === modelBinding.debounce) if (modelBinding.targetEventName === "input") modelBinding.debounce = true;
-		else modelBinding.debounce = 0;
+		if (false === modelBinding.debounce) {
+			if (modelBinding.targetEventName === "input") modelBinding.debounce = true;
+			else modelBinding.debounce = 0;
+		}
 		const finalValue = getValueFromElement(element, this.component.valueStore);
 		const finalValueIsEmpty = finalValue === "" || finalValue === null || finalValue === void 0;
 		if (isTextualInputElement(element) || isTextareaElement(element)) {
@@ -2288,7 +2677,7 @@ var LiveControllerDefault = class LiveControllerDefault extends Controller {
 	}
 	onMutations(mutations) {
 		mutations.forEach((mutation) => {
-			if (mutation.type === "attributes" && mutation.attributeName === "id" && this.element.id !== this.component.id) {
+			if (mutation.type === "attributes" && mutation.attributeName === "id" && this.component.getOriginalId() !== this.component.id) {
 				this.disconnectComponent();
 				this.createComponent();
 				this.connectComponent();
@@ -2296,45 +2685,4 @@ var LiveControllerDefault = class LiveControllerDefault extends Controller {
 		});
 	}
 };
-LiveControllerDefault.values = {
-	name: String,
-	url: String,
-	props: {
-		type: Object,
-		default: {}
-	},
-	propsUpdatedFromParent: {
-		type: Object,
-		default: {}
-	},
-	listeners: {
-		type: Array,
-		default: []
-	},
-	eventsToEmit: {
-		type: Array,
-		default: []
-	},
-	eventsToDispatch: {
-		type: Array,
-		default: []
-	},
-	debounce: {
-		type: Number,
-		default: 150
-	},
-	fingerprint: {
-		type: String,
-		default: ""
-	},
-	requestMethod: {
-		type: String,
-		default: "post"
-	},
-	fetchCredentials: {
-		type: String,
-		default: "same-origin"
-	}
-};
-LiveControllerDefault.backendFactory = (controller) => new Backend_default(controller.urlValue, controller.requestMethodValue, controller.fetchCredentialsValue);
 export { Component, LiveControllerDefault as default, getComponent };

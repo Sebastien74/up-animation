@@ -15,7 +15,7 @@ use Psr\Container\ContainerInterface;
 use Symfony\Component\EventDispatcher\EventSubscriberInterface;
 use Symfony\Component\HttpKernel\Event\ResponseEvent;
 use Symfony\Component\HttpKernel\KernelEvents;
-use Symfony\Component\Routing\Exception\ResourceNotFoundException;
+use Symfony\Component\Routing\Exception\ExceptionInterface as RoutingException;
 use Symfony\Component\Routing\RouterInterface;
 use Symfony\Contracts\Service\ServiceSubscriberInterface;
 use Symfony\UX\LiveComponent\LiveComponentHydrator;
@@ -28,6 +28,7 @@ use Symfony\UX\TwigComponent\MountedComponent;
 class LiveUrlSubscriber implements EventSubscriberInterface, ServiceSubscriberInterface
 {
     private const URL_HEADER = 'X-Live-Url';
+    private const HTML_CONTENT_TYPE = 'application/vnd.live-component+html';
 
     public function __construct(
         private ContainerInterface $container,
@@ -48,6 +49,8 @@ class LiveUrlSubscriber implements EventSubscriberInterface, ServiceSubscriberIn
         $request = $event->getRequest();
         if (!$event->isMainRequest()
             || !$event->getResponse()->isSuccessful()
+            // only the render of the component carries its URL, not a redirect or the error page of a denied request
+            || !str_starts_with($event->getResponse()->headers->get('Content-Type', ''), self::HTML_CONTENT_TYPE)
             || !$request->attributes->has('_live_component')
             || !$request->attributes->has('_mounted_component')
             || !($previousLiveUrl = $request->headers->get(self::URL_HEADER))
@@ -60,7 +63,13 @@ class LiveUrlSubscriber implements EventSubscriberInterface, ServiceSubscriberIn
 
         [$pathProps, $queryProps] = $this->extractUrlLiveProps($mounted);
 
+        if ([] === $pathProps && [] === $queryProps) {
+            return;
+        }
+
         $event->getResponse()->headers->set(self::URL_HEADER, $this->generateNewLiveUrl($previousLiveUrl, $pathProps, $queryProps));
+        // the header is built from the URL of the page, so a shared cache must not serve it to other pages
+        $event->getResponse()->setVary(self::URL_HEADER, false);
     }
 
     public static function getSubscribedEvents(): array
@@ -99,9 +108,10 @@ class LiveUrlSubscriber implements EventSubscriberInterface, ServiceSubscriberIn
 
     private function generateNewLiveUrl(string $previousUrl, array $pathProps, array $queryProps): string
     {
-        $previousUrlParsed = parse_url($previousUrl);
-        $newUrl = $previousUrlParsed['path'];
-        $newQueryString = $previousUrlParsed['query'] ?? '';
+        [$previousPath, $previousQueryString] = array_pad(explode('?', $previousUrl, 2), 2, null);
+
+        $newUrl = $previousPath;
+        $newQueryString = $previousQueryString;
 
         if ([] !== $pathProps) {
             $router = $this->getRouter();
@@ -112,7 +122,7 @@ class LiveUrlSubscriber implements EventSubscriberInterface, ServiceSubscriberIn
                 $tmpContext->setMethod('GET');
                 $router->setContext($tmpContext);
 
-                $routeMatched = $router->match($previousUrlParsed['path']);
+                $routeMatched = $router->match($previousPath);
                 $routeParams = [];
                 foreach ($routeMatched as $k => $v) {
                     if ('_route' === $k || '_controller' === $k) {
@@ -122,7 +132,7 @@ class LiveUrlSubscriber implements EventSubscriberInterface, ServiceSubscriberIn
                 }
 
                 $newUrl = $router->generate($routeMatched['_route'], $routeParams);
-            } catch (ResourceNotFoundException) {
+            } catch (RoutingException) {
                 // reuse the previous URL path
             } finally {
                 $router->setContext($context);
@@ -130,13 +140,13 @@ class LiveUrlSubscriber implements EventSubscriberInterface, ServiceSubscriberIn
         }
 
         if ([] !== $queryProps) {
-            $previousQueryString = [];
+            $previousQueryProps = [];
 
-            if (isset($previousUrlParsed['query'])) {
-                parse_str($previousUrlParsed['query'], $previousQueryString);
+            if (isset($previousQueryString)) {
+                parse_str($previousQueryString, $previousQueryProps);
             }
 
-            $newQueryString = http_build_query([...$previousQueryString, ...$queryProps]);
+            $newQueryString = http_build_query([...$previousQueryProps, ...$queryProps]);
         }
 
         return $newUrl.($newQueryString ? '?'.$newQueryString : '');

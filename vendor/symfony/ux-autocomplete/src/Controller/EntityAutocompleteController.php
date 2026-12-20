@@ -45,6 +45,11 @@ final class EntityAutocompleteController
             throw new NotFoundHttpException(\sprintf('No autocompleter found for "%s". Available autocompleters are: (%s)', $alias, implode(', ', $this->autocompleteFieldRegistry->getAutocompleterNames())));
         }
 
+        $route = $this->autocompleteFieldRegistry->getAutocompleterRoute($alias);
+        if (null !== $route && $route !== ($request->attributes->get('_canonical_route') ?? $request->attributes->get('_route'))) {
+            throw new NotFoundHttpException(\sprintf('Autocompleter "%s" is only served by route "%s".', $alias, $route));
+        }
+
         if ($autocompleter instanceof OptionsAwareEntityAutocompleterInterface) {
             $extraOptions = $this->getExtraOptions($request);
             $autocompleter->setOptions([self::EXTRA_OPTIONS => $extraOptions]);
@@ -82,19 +87,24 @@ final class EntityAutocompleteController
             throw new BadRequestHttpException('The extra options cannot be parsed.', $e);
         }
 
+        if (!\is_array($extraOptions)) {
+            throw new BadRequestHttpException('The extra options cannot be parsed.');
+        }
+
         if (!\array_key_exists(AutocompleteChoiceTypeExtension::CHECKSUM_KEY, $extraOptions)) {
             throw new BadRequestHttpException('The extra options are missing the checksum.');
         }
 
-        $this->validateChecksum($extraOptions[AutocompleteChoiceTypeExtension::CHECKSUM_KEY], $extraOptions);
+        if (!\is_string($extraOptions[AutocompleteChoiceTypeExtension::CHECKSUM_KEY])) {
+            throw new BadRequestHttpException('The extra options checksum is invalid.');
+        }
+
+        $this->validateChecksum($extraOptions[AutocompleteChoiceTypeExtension::CHECKSUM_KEY], $extraOptions, rawurldecode($request->getBaseUrl().$request->getPathInfo()));
 
         return $extraOptions;
     }
 
-    /**
-     * @return array<string, scalar>
-     */
-    private function getDecodedExtraOptions(string $extraOptions): array
+    private function getDecodedExtraOptions(string $extraOptions): mixed
     {
         return json_decode(base64_decode($extraOptions), true, flags: \JSON_THROW_ON_ERROR);
     }
@@ -102,7 +112,7 @@ final class EntityAutocompleteController
     /**
      * @param array<string, scalar> $extraOptions
      */
-    private function validateChecksum(string $checksum, array $extraOptions): void
+    private function validateChecksum(string $checksum, array $extraOptions, string $path): void
     {
         $extraOptionsWithoutChecksum = array_filter(
             $extraOptions,
@@ -110,7 +120,7 @@ final class EntityAutocompleteController
             \ARRAY_FILTER_USE_KEY,
         );
 
-        if ($checksum !== $this->checksumCalculator->calculateForArray($extraOptionsWithoutChecksum)) {
+        if (!hash_equals($this->checksumCalculator->calculateForArray($extraOptionsWithoutChecksum, $path), $checksum)) {
             throw new BadRequestHttpException('The extra options have been tampered with.');
         }
     }

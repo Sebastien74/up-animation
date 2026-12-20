@@ -11,7 +11,8 @@
 
 namespace Symfony\UX\LiveComponent\Twig;
 
-use Twig\Error\Error;
+use Symfony\UX\TwigComponent\ComponentStack;
+use Symfony\UX\TwigComponent\MountedComponent;
 use Twig\Template;
 
 /**
@@ -22,6 +23,20 @@ use Twig\Template;
 class DeterministicTwigIdCalculator
 {
     private array $lineAndFileCounts = [];
+
+    /**
+     * @var array<class-string<Template>, string>
+     */
+    private array $templateFiles = [];
+
+    private ?string $lastFileAndLine = null;
+
+    private ?MountedComponent $rootComponent = null;
+
+    public function __construct(
+        private readonly ComponentStack $componentStack,
+    ) {
+    }
 
     /**
      * Attempts to return a unique + deterministic id/hash for the given Twig line.
@@ -41,9 +56,12 @@ class DeterministicTwigIdCalculator
      */
     public function calculateDeterministicId(bool $increment = true, ?string $key = null): string
     {
+        $this->resetWhenTheRootComponentChanges();
+
         $lineData = $this->guessTemplateInfo();
 
         $fileAndLine = \sprintf('%s-%d', $lineData['name'], $lineData['line']);
+        $this->lastFileAndLine = $fileAndLine;
         if (!isset($this->lineAndFileCounts[$fileAndLine])) {
             $this->lineAndFileCounts[$fileAndLine] = 0;
         }
@@ -61,9 +79,26 @@ class DeterministicTwigIdCalculator
         return $id;
     }
 
+    /**
+     * Increments the counter of the file+line of the last calculated id.
+     *
+     * Saves a stack capture for a caller that already called calculateDeterministicId()
+     * with $increment set to false and only needs the counter to move on.
+     */
+    public function incrementLastCalculatedId(): void
+    {
+        if (null === $this->lastFileAndLine) {
+            throw new \LogicException('No deterministic id was calculated yet.');
+        }
+
+        ++$this->lineAndFileCounts[$this->lastFileAndLine];
+    }
+
     public function reset(): void
     {
         $this->lineAndFileCounts = [];
+        $this->lastFileAndLine = null;
+        $this->rootComponent = null;
     }
 
     /**
@@ -133,45 +168,51 @@ class DeterministicTwigIdCalculator
             //
         }
 
-        $r = new \ReflectionObject($template);
-        $file = $r->getFileName();
-
         // START CHANGE
-        // $exceptions = [$e = $this];
-        $exceptions = [new Error('')];
-        // not other exceptions to check
-        /*
-        while ($e = $e->getPrevious()) {
-            $exceptions[] = $e;
-        }
-        */
+        // the compiled file of a class never changes within a process
+        $file = $this->templateFiles[$template::class] ??= new \ReflectionObject($template)->getFileName();
         // END CHANGE
 
-        while ($e = array_pop($exceptions)) {
-            $traces = $e->getTrace();
-            array_unshift($traces, ['file' => $e->getFile(), 'line' => $e->getLine()]);
+        // START CHANGE
+        // the backtrace captured above holds the same frames as the exception Twig builds here,
+        // so it is scanned again instead of capturing the stack a second time
+        foreach ($backtrace as $trace) {
+            if (!isset($trace['file']) || !isset($trace['line']) || $file != $trace['file']) {
+                continue;
+            }
+            // END CHANGE
 
-            while ($trace = array_shift($traces)) {
-                if (!isset($trace['file']) || !isset($trace['line']) || $file != $trace['file']) {
-                    continue;
-                }
+            foreach ($template->getDebugInfo() as $codeLine => $templateLine) {
+                if ($codeLine <= $trace['line']) {
+                    // update template line
+                    // START CHANGE
+                    // set local variable
+                    $lineno = $templateLine;
 
-                foreach ($template->getDebugInfo() as $codeLine => $templateLine) {
-                    if ($codeLine <= $trace['line']) {
-                        // update template line
-                        // START CHANGE
-                        // set local variable
-                        $lineno = $templateLine;
-
-                        // return the values
-                        return ['name' => $name, 'line' => $lineno];
-                        // return;
-                        // END CHANGE
-                    }
+                    // return the values
+                    return ['name' => $name, 'line' => $lineno];
+                    // return;
+                    // END CHANGE
                 }
             }
         }
 
         throw new \LogicException(\sprintf('Could not find line number in template "%s" while generating deterministic id.', $name));
+    }
+
+    /**
+     * Restarts the counters for each top-level component, so that rendering it again on its own gives the same ids.
+     */
+    private function resetWhenTheRootComponentChanges(): void
+    {
+        $rootComponent = null;
+        foreach ($this->componentStack as $component) {
+            $rootComponent = $component;
+        }
+
+        if ($rootComponent !== $this->rootComponent) {
+            $this->lineAndFileCounts = [];
+            $this->rootComponent = $rootComponent;
+        }
     }
 }

@@ -33,8 +33,9 @@
     },
     "require-dev": {
         "doctrine/collections": "^1.6.8|^2.0",
-        "doctrine/doctrine-bundle": "^2.4.3|^3.0|^4.0",
+        "doctrine/doctrine-bundle": "^2.12|^3.0|^4.0",
         "doctrine/orm": "^2.9.4|^3.0",
+        "doctrine/persistence": "^3.1|^4.0",
         "fakerphp/faker": "^1.22",
         "mtdowling/jmespath.php": "^2.6",
         "symfony/form": "^6.3|^7.0|^8.0",
@@ -47,11 +48,12 @@
         "symfony/twig-bundle": "^6.3|^7.0|^8.0",
         "symfony/uid": "^6.3|^7.0|^8.0",
         "twig/twig": "^2.14.7|^3.0.4",
-        "zenstruck/browser": "^1.1",
+        "zenstruck/browser": "^1.1 <1.16",
         "zenstruck/foundry": "^2.0"
     },
     "conflict": {
-        "doctrine/orm": "2.9.0 || 2.9.1"
+        "doctrine/orm": "2.9.0 || 2.9.1",
+        "symfony/asset-mapper": ">=8.2"
     },
     "config": {
         "sort-packages": true

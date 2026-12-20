@@ -127,8 +127,10 @@ final class StrictUnifiedDiffOutputBuilder implements DiffOutputBuilderInterface
             : $diff;
     }
 
-    private function writeDiffHunks($output, array $diff): void
+    private function writeDiffHunks(mixed $output, array $diff): void
     {
+        assert(is_resource($output));
+
         // detect "No newline at end of file" and insert into `$diff` if needed
 
         $upperLimit = count($diff);
@@ -144,16 +146,16 @@ final class StrictUnifiedDiffOutputBuilder implements DiffOutputBuilderInterface
             // check if it has a trailing linebreak, else add a warning under it
             $toFind = [1 => true, 2 => true];
 
-            for ($i = $upperLimit - 1; $i >= 0; $i--) {
-                if (isset($toFind[$diff[$i][1]])) {
-                    unset($toFind[$diff[$i][1]]);
-                    $lc = substr($diff[$i][0], -1);
+            for ($j = $upperLimit - 1; $j >= 0; $j--) {
+                if (isset($toFind[$diff[$j][1]])) {
+                    unset($toFind[$diff[$j][1]]);
+                    $lc = substr($diff[$j][0], -1);
 
                     if ("\n" !== $lc) {
-                        array_splice($diff, $i + 1, 0, [["\n\\ No newline at end of file\n", Differ::NO_LINE_END_EOF_WARNING]]);
+                        array_splice($diff, $j + 1, 0, [["\n\\ No newline at end of file\n", Differ::NO_LINE_END_EOF_WARNING]]);
                     }
 
-                    if (!count($toFind)) {
+                    if ($toFind === []) {
                         break;
                     }
                 }
@@ -166,9 +168,7 @@ final class StrictUnifiedDiffOutputBuilder implements DiffOutputBuilderInterface
         $hunkCapture = false;
         $sameCount   = $toRange = $fromRange = 0;
         $toStart     = $fromStart = 1;
-        $i           = 0;
 
-        /** @var int $i */
         foreach ($diff as $i => $entry) {
             if (0 === $entry[1]) { // same
                 if (false === $hunkCapture) {
@@ -278,8 +278,10 @@ final class StrictUnifiedDiffOutputBuilder implements DiffOutputBuilderInterface
         int $fromRange,
         int $toStart,
         int $toRange,
-        $output
+        mixed $output
     ): void {
+        assert(is_resource($output));
+
         fwrite($output, '@@ -' . $fromStart);
 
         if (!$this->collapseRanges || 1 !== $fromRange) {

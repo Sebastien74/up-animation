@@ -106,7 +106,13 @@ class Connection implements ResetInterface
         $configuration = ['connection' => $params['host']];
         $configuration += $query + $options + static::DEFAULT_OPTIONS;
 
-        $configuration['auto_setup'] = filter_var($configuration['auto_setup'], \FILTER_VALIDATE_BOOL);
+        foreach (static::DEFAULT_OPTIONS as $k => $v) {
+            $configuration[$k] = match (\gettype($v)) {
+                'integer' => filter_var($configuration[$k], \FILTER_VALIDATE_INT, \FILTER_NULL_ON_FAILURE) ?? throw new InvalidArgumentException(\sprintf('Option "%s" of the Doctrine Messenger transport must be an integer.', $k)),
+                'boolean' => filter_var($configuration[$k], \FILTER_VALIDATE_BOOL, \FILTER_NULL_ON_FAILURE) ?? throw new InvalidArgumentException(\sprintf('Option "%s" of the Doctrine Messenger transport must be a boolean.', $k)),
+                default => $configuration[$k],
+            };
+        }
 
         // check for extra keys in options
         $optionsExtraKeys = array_diff(array_keys($options), array_keys(static::DEFAULT_OPTIONS));
@@ -133,7 +139,13 @@ class Connection implements ResetInterface
     public function send(string $body, array $headers, int $delay = 0): string
     {
         $now = new \DateTimeImmutable('UTC');
-        $availableAt = $now->modify(\sprintf('%+d seconds', $delay / 1000));
+        $availableAt = $now->modify(\sprintf('%+d milliseconds', $delay));
+
+        if (0 < $delay && '000000' !== $availableAt->format('u')) {
+            // "available_at" is stored with second precision, so a truncated instant would make
+            // the message available before the delay elapsed
+            $availableAt = $availableAt->modify('+1 second');
+        }
 
         $queryBuilder = $this->driverConnection->createQueryBuilder()
             ->insert($this->configuration['table_name'])
@@ -235,7 +247,9 @@ class Connection implements ResetInterface
 
             return $doctrineEnvelope;
         } catch (\Throwable $e) {
-            $this->driverConnection->rollBack();
+            if ($this->driverConnection->isTransactionActive()) {
+                $this->driverConnection->rollBack();
+            }
 
             if ($this->autoSetup && $e instanceof TableNotFoundException) {
                 $this->setup();
@@ -271,23 +285,21 @@ class Connection implements ResetInterface
             throw new TransportException(\sprintf('Doctrine redeliver_timeout (%ds) cannot be smaller than the keepalive interval (%ds).', $this->configuration['redeliver_timeout'], $seconds));
         }
 
-        $this->driverConnection->beginTransaction();
+        // No transaction here: the keepalive runs from a SIGALRM handler that can interrupt the
+        // connection between the driver call and the nesting-level update, where beginTransaction()
+        // would issue a SAVEPOINT against an idle session and corrupt the nesting state.
         try {
             $queryBuilder = $this->driverConnection->createQueryBuilder()
                 ->update($this->configuration['table_name'])
                 ->set('delivered_at', '?')
                 ->where('id = ?');
-            $now = new \DateTimeImmutable('UTC');
             $this->executeStatement($queryBuilder->getSQL(), [
-                $now,
+                new \DateTimeImmutable('UTC'),
                 $id,
             ], [
                 Types::DATETIME_IMMUTABLE,
             ]);
-
-            $this->driverConnection->commit();
         } catch (\Throwable $e) {
-            $this->driverConnection->rollBack();
             throw new TransportException($e->getMessage(), 0, $e);
         }
     }
@@ -313,8 +325,13 @@ class Connection implements ResetInterface
             // This may also work for other databases if their sequence name is suffixed with '_seq', '_id_seq' or similar.
             return str_starts_with($tableName, $this->configuration['table_name']); // MESSENGER_MESSAGES*
         });
-        $this->updateSchema();
-        $configuration->setSchemaAssetsFilter($assetFilter);
+
+        try {
+            $this->updateSchema();
+        } finally {
+            $configuration->setSchemaAssetsFilter($assetFilter);
+        }
+
         $this->autoSetup = false;
     }
 
@@ -343,6 +360,15 @@ class Connection implements ResetInterface
 
     public function find(mixed $id): ?array
     {
+        // Some platforms cast malformed IDs to existing integer IDs, others fail on IDs that don't fit in a BIGINT.
+        if (\is_string($id) && preg_match('/^(-?)0*([0-9]{1,19})$/D', $id, $m)) {
+            if (19 === \strlen($m[2]) && 0 < strcmp($m[2], $m[1] ? '9223372036854775808' : '9223372036854775807')) {
+                return null;
+            }
+        } elseif (!\is_int($id)) {
+            return null;
+        }
+
         $queryBuilder = $this->createQueryBuilder()
             ->where('m.id = ? and m.queue_name = ?');
 
@@ -486,7 +512,9 @@ class Connection implements ResetInterface
 
             $this->driverConnection->commit();
         } catch (\Throwable $e) {
-            $this->driverConnection->rollBack();
+            if ($this->driverConnection->isTransactionActive()) {
+                $this->driverConnection->rollBack();
+            }
 
             // handle setup after transaction is no longer open
             if ($this->autoSetup && $e instanceof TableNotFoundException) {

@@ -1,11 +1,23 @@
 import { Controller } from "@hotwired/stimulus";
+interface Download {
+  filename: string;
+  blob: Blob;
+}
 declare class export_default$2 {
   response: Response;
   private body;
   private liveUrl;
+  private download;
+  private parsePromise;
   constructor(response: Response);
   getBody(): Promise<string>;
+  getDownload(): Download | null;
   getLiveUrl(): string | null;
+  getDownloadUrl(): string | null;
+  isRemoved(): boolean;
+  isRenderSkipped(): boolean;
+  isHtmlPage(): boolean;
+  private parse;
 }
 declare class export_default$1 {
   promise: Promise<Response>;
@@ -74,6 +86,9 @@ type ComponentHooks = {
   connect: (component: Component) => MaybePromise;
   disconnect: (component: Component) => MaybePromise;
   'request:started': (requestConfig: any) => MaybePromise;
+  'render:started': (html: string, backendResponse: export_default$2, controls: {
+    shouldRender: boolean;
+  }) => MaybePromise;
   'render:finished': (component: Component) => MaybePromise;
   'response:error': (backendResponse: export_default$2, controls: {
     displayError: boolean;
@@ -100,6 +115,8 @@ declare class Component {
   private pendingActions;
   private pendingFiles;
   private isRequestPending;
+  private isRenderRequested;
+  private isRemoved;
   private requestDebounceTimeout;
   private nextRequestPromise;
   private nextRequestPromiseResolve;
@@ -108,6 +125,7 @@ declare class Component {
     event: string;
     action: string;
   }>, id: string | null, backend: BackendInterface, elementDriver: ElementDriver);
+  getOriginalId(): string | null;
   addPlugin(plugin: PluginInterface): void;
   connect(): void;
   disconnect(): void;
@@ -125,28 +143,32 @@ declare class Component {
   private performEmit;
   private doEmit;
   private isTurboEnabled;
+  private removeFromPage;
   private tryStartingRequest;
   private performRequest;
   private processRerender;
+  private applyValuesOfSkippedRender;
   private calculateDebounce;
   private clearRequestDebounceTimeout;
   private debouncedStartRequest;
   private renderError;
   private resetPromise;
   _updateFromParentProps(props: any): void;
+  private getCurrentHistoryEntryKey;
+  private isOnSamePage;
 }
-declare const getComponent: (element: HTMLElement) => Promise<Component>;
-interface LiveEvent extends CustomEvent {
+export declare const getComponent: (element: HTMLElement) => Promise<Component>;
+export interface LiveEvent extends CustomEvent {
   detail: {
     controller: LiveController;
     component: Component;
   };
 }
-interface LiveController {
+export interface LiveController {
   element: HTMLElement;
   component: Component;
 }
-declare class LiveControllerDefault extends Controller<HTMLElement> implements LiveController {
+export default class LiveControllerDefault extends Controller<HTMLElement> implements LiveController {
   static values: {
     name: StringConstructor;
     url: StringConstructor;
@@ -216,6 +238,7 @@ declare class LiveControllerDefault extends Controller<HTMLElement> implements L
   pendingActionTriggerModelElement: HTMLElement | null;
   private elementEventListeners;
   private pendingFiles;
+  private isComponentFresh;
   static backendFactory: (controller: LiveControllerDefault) => BackendInterface;
   initialize(): void;
   connect(): void;
@@ -239,4 +262,4 @@ declare class LiveControllerDefault extends Controller<HTMLElement> implements L
   private dispatchEvent;
   private onMutations;
 }
-export { Component, LiveController, LiveEvent, LiveControllerDefault as default, getComponent };
+export { Component, type ComponentHooks };

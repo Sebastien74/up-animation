@@ -27,6 +27,10 @@ final class LockStoreSchemaListener extends AbstractSchemaListener
 
     public function postGenerateSchema(GenerateSchemaEventArgs $event): void
     {
+        if ($this->isPartialSchemaOperation($event)) {
+            return;
+        }
+
         $connection = $event->getEntityManager()->getConnection();
         $schema = $event->getSchema();
 
@@ -39,7 +43,7 @@ final class LockStoreSchemaListener extends AbstractSchemaListener
             $schema = $this->filterSchemaChanges($schema, $connection, static fn () => $store->configureSchema($schema, $isSameDatabaseChecker)) ?? $schema;
         }
 
-        if (method_exists($event, 'setSchema')) {
+        if (method_exists($schema, 'edit') && method_exists($event, 'setSchema')) {
             $event->setSchema($schema);
         }
     }

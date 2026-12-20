@@ -31,6 +31,10 @@ class RememberMeTokenProviderDoctrineSchemaListener extends AbstractSchemaListen
 
     public function postGenerateSchema(GenerateSchemaEventArgs $event): void
     {
+        if ($this->isPartialSchemaOperation($event)) {
+            return;
+        }
+
         $connection = $event->getEntityManager()->getConnection();
         $schema = $event->getSchema();
 
@@ -44,7 +48,7 @@ class RememberMeTokenProviderDoctrineSchemaListener extends AbstractSchemaListen
             }
         }
 
-        if (method_exists($event, 'setSchema')) {
+        if (method_exists($schema, 'edit') && method_exists($event, 'setSchema')) {
             $event->setSchema($schema);
         }
     }

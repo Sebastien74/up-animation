@@ -1,5 +1,40 @@
 # CHANGELOG
 
+## 3.9.1
+
+- Follow the redirect of a live action only when its target is an HTTP or HTTPS URL (security fix).
+- Display a response that is not an HTML page of the same origin as text in the error modal, instead of parsing it as HTML (security fix).
+- Hydrate props in the form their checksum is computed on: integral numbers as integers, and array keys in the order JavaScript gives them.
+  **BC note:** pages rendered before the upgrade need to be reloaded.
+- Leave the previous entity untouched when the identity of a `LiveProp` changes, instead of applying the writable paths of the previous request to it (security fix).
+- Reject updates to the properties of entities held by a fully writable array `LiveProp` (security fix).
+- Read a prop directly instead of calling the `LiveAction` named like its getter when rendering a component.
+- Bind the checksum of the props that a parent sends to a child component to the id of that child (security fix).
+- Write a prop directly instead of calling the `LiveAction` named like its mutator, which skipped the controller attributes of the action, like `#[IsGranted]` (security fix).
+- Compute the fingerprint of child components from entity fields and the identifiers of to-one associations, which don't depend on what Doctrine has loaded (security fix).
+  **BC note:** a child component isn't re-rendered anymore when only a to-many association of its entities, or a field of an associated entity, changes.
+- Reject live requests with more than 1000 `validatedFields` or with an entry that is not a string (security fix).
+
+## 3.8
+
+- Add `LiveResponse::noRender()` to update the state of a component from a `LiveAction` without rendering its template
+
+## 3.7.2
+
+- Accept the stateless CSRF token of forms submitted during a live request, already protected by its required `X-Requested-With` header
+
+## 3.6
+
+- Export the `ComponentHooks` TypeScript type, to type hook callbacks defined outside of `Component.on()`
+- Make the `live_action()` Twig function return a `StimulusAttributes` object, so it can be spread into a Twig component tag
+
+## 3.5
+
+- Add support for Symfony 8.2's standalone `AssetMapperBundle`
+- Add `LiveResponse::downloadUrl()` and `LiveResponse::downloadFile()` to trigger a file download from a `LiveAction`, pointing the browser at a URL or sending the contents with the response, while the component keeps its state
+- Add `LiveResponse::remove()` to take a component off the page from a `LiveAction`, instead of re-rendering it: the root element is removed and the Stimulus controller disconnects, and the server skips the render entirely
+- Add support for Twig 4
+
 ## 3.1
 
 - Fix dynamic template resolution when using the `loading` attribute on a deferred component
