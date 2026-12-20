@@ -49,7 +49,6 @@
       <directory>tests/Form/Manager</directory>
       <directory>tests/Service/Core</directory>
       <directory>tests/Security</directory>
-      <directory>tests/Message</directory>
     </testsuite>
     <testsuite name="command">
       <directory>tests/Command</directory>

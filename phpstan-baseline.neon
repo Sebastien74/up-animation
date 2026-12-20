@@ -1,0 +1,81 @@
+parameters:
+	ignoreErrors:
+		-
+			rawMessage: 'Instantiated class Composer\Console\Application not found.'
+			identifier: class.notFound
+			count: 1
+			path: src/Command/ComposerCommand.php
+		-
+			rawMessage: 'Call to deprecated function curl_close().'
+			identifier: function.deprecated
+			count: 1
+			path: src/Command/ImportLiveProductsCommand.php
+		-
+			rawMessage: 'Access to private property $classname of parent class App\Controller\Front\ActionController.'
+			identifier: property.private
+			count: 2
+			path: src/Controller/Front/Action/RecruitmentController.php
+		-
+			rawMessage: 'Access to private property $listingClassname of parent class App\Controller\Front\ActionController.'
+			identifier: property.private
+			count: 2
+			path: src/Controller/Front/Action/RecruitmentController.php
+		-
+			rawMessage: 'Access to private property $controller of parent class App\Controller\Front\ActionController.'
+			identifier: property.private
+			count: 1
+			path: src/Controller/Front/Action/RecruitmentController.php
+		-
+			rawMessage: 'Cannot unset offset false on array{}.'
+			identifier: unset.offset
+			count: 2
+			path: src/EventSubscriber/SecurityPolicySubscriber.php
+		-
+			rawMessage: 'Undefined variable: $labels'
+			identifier: variable.undefined
+			count: 1
+			path: src/Form/Type/Module/Recruitment/JobType.php
+		-
+			rawMessage: 'Array has 2 duplicate keys with value ''placeholder'' (''placeholder'', ''placeholder'').'
+			identifier: array.duplicateKey
+			count: 2
+			path: src/Form/Widget/BetweenDatesType.php
+		-
+			rawMessage: 'Class Composer\DependencyResolver\Request not found.'
+			identifier: class.notFound
+			count: 1
+			path: src/Model/IntlModel.php
+		-
+			identifier: classConstant.deprecated
+			paths:
+				- src/Entity/Information/ScheduleOccurrence.php
+				- src/Entity/Module/Agenda/Period.php
+				- src/Entity/Module/Form/Calendar.php
+				- src/Entity/Module/Form/CalendarAppointment.php
+				- src/Entity/Module/Form/CalendarTimeRange.php
+				- src/Entity/Module/Form/ContactValue.php
+		-
+			rawMessage: 'Undefined variable: $seo'
+			identifier: variable.undefined
+			count: 2
+			path: src/Service/Content/SitemapService.php
+		-
+			rawMessage: 'Access to an undefined property App\Service\Development\CopyFileService::$kernel.'
+			identifier: property.notFound
+			count: 1
+			path: src/Service/Development/CopyFileService.php
+		-
+			rawMessage: 'Class App\Service\Export\Form\ContactForm not found.'
+			identifier: class.notFound
+			count: 2
+			path: src/Service/Export/ExportContactService.php
+		-
+			rawMessage: 'Class App\Service\Export\Form\Form not found.'
+			identifier: class.notFound
+			count: 1
+			path: src/Service/Export/ExportContactService.php
+		-
+			rawMessage: 'Undefined variable: $cache'
+			identifier: variable.undefined
+			count: 1
+			path: src/Twig/Core/WebsiteRuntime.php

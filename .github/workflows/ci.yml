@@ -1,0 +1,166 @@
+name: CI
+
+# Modelled on SFCMS-api. Blocking steps are the ones this project passes today;
+# steps marked continue-on-error report only and become blocking once cleaned up.
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  # Advisories are published at any time: dependency audits also run every morning.
+  schedule:
+    - cron: '17 5 * * *'
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  PHP_VERSION: '8.5'
+  NODE_VERSION: '24'
+
+jobs:
+  conventions:
+    name: Conventions de redaction
+    if: github.event_name != 'schedule'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      - name: Tiret cadratin et demi-cadratin
+        continue-on-error: true
+        run: |
+          ! LC_ALL=C.UTF-8 grep -rnIP "\x{2014}|\x{2013}" \
+            --exclude-dir=bootstrap --exclude-dir=lib --exclude-dir=highlight \
+            src/ config/ templates/ assets/ tests/
+
+      - name: Aucun accent dans les commentaires
+        continue-on-error: true
+        run: python3 .github/scripts/check-comment-accents.py
+
+      - name: Commentaires courts
+        continue-on-error: true
+        run: |
+          find src templates assets config/packages tests -type f \
+            \( -name "*.php" -o -name "*.twig" -o -name "*.scss" -o -name "*.js" \) \
+            -not -path "*/bootstrap/*" -not -path "assets/lib/*" \
+            | xargs awk -f .github/scripts/check-comments.awk | tee /tmp/comments.txt
+          [ ! -s /tmp/comments.txt ]
+
+      - name: Aucun code de debug
+        # AppRuntime::killRender() is a deliberate debug-only helper.
+        run: '! grep -rnE "^\s*(dd|dump|var_dump)\(" src/ --exclude=AppRuntime.php'
+
+  quality:
+    name: Analyse statique et dependances
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      - uses: shivammathur/setup-php@eb7c497e18156a6bbabfef1d3a82760b9eda3962 # 2.40.0
+        with:
+          php-version: ${{ env.PHP_VERSION }}
+          extensions: ctype, curl, dom, fileinfo, gd, iconv, intl, libxml, mbstring, openssl, zip, pdo_mysql
+          coverage: none
+
+      - run: composer validate --no-check-publish
+
+      - name: Syntaxe PHP 8.5
+        run: |
+          find src tests config bin public migrations -name "*.php" \
+            -not -path "public/build/*" -not -path "public/bundles/*" -print0 \
+            | xargs -0 -n1 php -l > /tmp/php-lint.txt 2>&1 || { grep -v "^No syntax errors" /tmp/php-lint.txt; exit 1; }
+          composer check-platform-reqs --lock
+
+      - name: Failles Composer
+        continue-on-error: true
+        run: composer audit --locked
+
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+
+      - name: Failles yarn
+        continue-on-error: true
+        run: yarn audit --json --groups dependencies devDependencies | python3 .github/scripts/yarn-audit.py
+
+      - name: Alertes Dependabot
+        continue-on-error: true
+        run: python3 .github/scripts/dependabot-alerts.py
+        env:
+          DEPENDABOT_TOKEN: ${{ secrets.DEPENDABOT_ALERTS_TOKEN }}
+
+  tests:
+    name: Lints et tests
+    if: github.event_name != 'schedule'
+    runs-on: ubuntu-latest
+
+    services:
+      database:
+        image: mariadb:11.5
+        env:
+          MARIADB_ROOT_PASSWORD: root
+        ports:
+          - 3306:3306
+        options: >-
+          --health-cmd="healthcheck.sh --connect --innodb_initialized"
+          --health-interval=5s --health-timeout=5s --health-retries=10
+
+    env:
+      APP_ENV: test
+      DB_HOST: 127.0.0.1
+      DB_PORT: 3306
+      DB_NAME: upanimation
+      DB_USER: root
+      DB_PASSWORD: root
+      DB_VERSION: 11.5.2-MariaDB
+      DATABASE_PREFIX: cms
+      PAGESPEED_API_KEY: ''
+
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      - uses: shivammathur/setup-php@eb7c497e18156a6bbabfef1d3a82760b9eda3962 # 2.40.0
+        with:
+          php-version: ${{ env.PHP_VERSION }}
+          extensions: ctype, curl, dom, fileinfo, gd, iconv, intl, libxml, mbstring, openssl, zip, pdo_mysql
+          coverage: none
+
+      - name: Fichier d'environnement
+        run: cp .env.dist .env
+
+      - name: Dependances PHP
+        run: composer install --no-scripts --no-interaction --prefer-dist
+
+      - id: build
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: public/build
+          key: build-${{ hashFiles('assets/**', 'package.json', 'yarn.lock', 'webpack.config.js') }}
+
+      - if: steps.build.outputs.cache-hit != 'true'
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: yarn
+
+      - if: steps.build.outputs.cache-hit != 'true'
+        run: yarn install --frozen-lockfile && yarn build
+
+      - run: php bin/console lint:yaml config --env=test
+      - run: php bin/console lint:twig templates --env=test
+      - run: php bin/console lint:container --env=test
+      - run: php bin/console doctrine:schema:validate --skip-sync --env=test
+
+      - run: php vendor/bin/phpstan analyse -c phpstan.dist.neon --no-progress --memory-limit=1G
+
+      - name: Migrations sur base vide
+        continue-on-error: true
+        run: |
+          php bin/console doctrine:database:create --if-not-exists --env=test
+          php bin/console doctrine:migrations:migrate --no-interaction --allow-no-migration --env=test
+
+      - run: php bin/phpunit
