@@ -150,7 +150,7 @@ jobs:
       - if: steps.build.outputs.cache-hit != 'true'
         run: yarn install --frozen-lockfile && yarn build
 
-      - run: php bin/console lint:yaml config --env=test
+      - run: php bin/console lint:yaml config --parse-tags --env=test
       - run: php bin/console lint:twig templates --env=test
       - run: php bin/console lint:container --env=test
       - run: php bin/console doctrine:schema:validate --skip-sync --env=test
