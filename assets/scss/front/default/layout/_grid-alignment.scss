@@ -1,0 +1,180 @@
+@charset "UTF-8";
+
+/* -----------------------------------------------------------------
+
+    FRONT LAYOUT GRID ALIGNMENT :
+    ============================
+
+    Complements the zero horizontal paddings set on the Zone / Col / Block
+    entities for mobile and tablet, so every page shares the header rail.
+    Exactly one element per chain carries the rail, never two.
+    Laptop and desktop untouched.
+
+----------------------------------------------------------------- */
+
+$bleed-blocks: '[class*="-slider"], [class*="-title-header"], [class*="core-action"], [class*="associated-entities"]';
+$railed-containers: '.site-map-container, .form-container, .information-container, .listing-entities-container, .contact-us-container, .associated-entities-container';
+$rail-mobile: 24px;
+$rail-tablet: 48px;
+
+// $rowRail is the rail minus the Bootstrap gutter that the row's columns add back.
+@mixin layout-rail($rail, $rowRail) {
+
+    // Blocks that do not bleed carry the rail themselves.
+    .layout-block:not(:where(#{$bleed-blocks})) > .layout-block-content {
+        padding-left: $rail !important;
+        padding-right: $rail !important;
+
+        // Their descendants inherit it, so they must never add their own.
+        > h1, > h2, > h3, > h4, > p, > ul, > ol,
+        #{$railed-containers} {
+            padding-left: 0 !important;
+            padding-right: 0 !important;
+        }
+    }
+
+    // Full width blocks bleed, so the rail moves down to their inner wrappers.
+    .layout-block:where(#{$bleed-blocks}) > .layout-block-content {
+        > h1, > h2, > h3, > h4, > p,
+        > .container,
+        .carousel-item > .container,
+        > .slider-container > .title-block,
+        > .slider-container > .block-title,
+        > .title-block,
+        #{$railed-containers} {
+            padding-left: $rail !important;
+            padding-right: $rail !important;
+        }
+
+        > .container > .row > [class*="col-"] > h2,
+        > .row > [class*="col-"] > h2 {
+            padding-left: $rail !important;
+            padding-right: $rail !important;
+        }
+
+        > .row,
+        > .results,
+        > div:not(:where(#{$railed-containers})) > .results {
+            padding-left: $rowRail !important;
+            padding-right: $rowRail !important;
+            margin-left: 0 !important;
+            margin-right: 0 !important;
+        }
+    }
+
+    main ul:not([class]),
+    main ol:not([class]) {
+        padding-left: 1.25rem !important;
+        margin-left: 0 !important;
+    }
+
+    .layout-zone.text-block > .container {
+        padding-left: $rail !important;
+        padding-right: $rail !important;
+    }
+
+    // A railed container nested in another one must not stack the rail twice.
+    #{$railed-containers} {
+        #{$railed-containers},
+        .container,
+        .container-fluid,
+        .layout-block-content {
+            padding-left: 0 !important;
+            padding-right: 0 !important;
+        }
+    }
+
+    // .results carries the rail only when nothing above it already does.
+    .layout-block-content .results {
+        padding-left: 0 !important;
+        padding-right: 0 !important;
+    }
+
+    // Nested columns must not stack their gutter on top of the rail.
+    // The .row is m-0 here, so nothing offsets the Bootstrap gutter.
+    .content-wrap > .row > [class*="col-"],
+    .title-header-block > .row > [class*="col-"],
+    .title-header-block .body.row > [class*="col-"] {
+        padding-left: 0 !important;
+        padding-right: 0 !important;
+    }
+
+    .content-wrap > .row,
+    .title-header-block > .row,
+    .layout-agency-animations-events.row,
+    .title-header-block .body.row {
+        margin-left: 0 !important;
+        margin-right: 0 !important;
+    }
+
+    // Colored bands bleed to the window edges, their own padding is the rail.
+    .contact-us-container .content,
+    .information-container .content {
+        margin-left: -$rail !important;
+        margin-right: -$rail !important;
+        padding-left: $rail !important;
+        padding-right: $rail !important;
+    }
+}
+
+@include mediaQuery(max-lg) {
+
+    // Decorative zone shapes are wider than the viewport on purpose.
+    .layout-zone {
+        overflow-x: clip;
+    }
+
+    // Bootstrap centres .container below its max-width, which offsets the rail.
+    .zone-container {
+        padding-left: 0 !important;
+        padding-right: 0 !important;
+        margin-left: 0 !important;
+        margin-right: 0 !important;
+        max-width: none !important;
+    }
+
+    .layout-block-content .container,
+    .layout-zone > .container {
+        max-width: none !important;
+        margin-left: 0 !important;
+        margin-right: 0 !important;
+    }
+
+    .zone-container > .row,
+    .layout-col > .row {
+        margin-left: 0 !important;
+        margin-right: 0 !important;
+    }
+
+    // The zone / col / block chain must contribute nothing; the rail comes later.
+    .zone-container > .row > .layout-col,
+    .layout-col > .row > .layout-block {
+        padding-left: 0 !important;
+        padding-right: 0 !important;
+    }
+}
+
+@include mediaQuery(max-md) {
+    @include layout-rail($rail-mobile, $rail-mobile);
+
+    // Everything is stacked, so no inner gutter is worth preserving.
+    .layout-block-content .row {
+        margin-left: 0 !important;
+        margin-right: 0 !important;
+    }
+
+    .layout-block:not(:where([class*="title-header"])) > .layout-block-content [class*="col-"] {
+        padding-left: 0 !important;
+        padding-right: 0 !important;
+    }
+}
+
+@include mediaQuery(between-md-lg) {
+    @include layout-rail($rail-tablet, $rail-tablet - 12px);
+
+    // Rows pinned with m-0 lose the negative margin that offsets the gutter.
+    .row.m-0 > [class*="col-"] {
+        padding-left: 0 !important;
+        padding-right: 0 !important;
+    }
+}
