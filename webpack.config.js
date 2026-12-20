@@ -36,6 +36,7 @@ function safeList() {
         /address/, /container/, /body/, /description/, /introduction/, /sr-only/,
         /datepicker-/, /days/, /days-/, /dow/, /selected/, /autofill/, /focus/, /choices__/, /splide_/,
         /scrollable/, /scrollbar-thumb/, /scrollbar-track/, /scrollbar-track-x/,
+        /leaflet/, /marker-cluster/, /form-/, /-group/,
         /overflow-initial/, /parallax-window/, /full-screen/, /mobile-first/, /full-size/, /aos/, /lax/, /as-newscast-teaser/, /animation/, /aspect-ratio/, /large-file-container/, /fa-spin/, /shadow-box/, /shadow-left/, /shadow-right/,
     ];
     return {
