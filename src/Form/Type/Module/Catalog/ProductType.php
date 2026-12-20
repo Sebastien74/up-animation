@@ -360,6 +360,20 @@ class ProductType extends AbstractType
                         return strip_tags($entity->getAdminName());
                     },
                 ]);
+
+                if ('agencies' !== $catalogSlug) {
+                    $builder->add('pdfUrl', Type\UrlType::class, [
+                        'label' => $this->translator->trans('Fiche PDF externe (URL)', [], 'admin'),
+                        'required' => false,
+                        'default_protocol' => null,
+                        'help' => $this->translator->trans("Si renseignée, cette URL remplace la fiche PDF générée automatiquement. Elle est également prioritaire sur un PDF déposé dans les médias du produit.", [], 'admin'),
+                        'attr' => ['placeholder' => $this->translator->trans('Saisissez une URL', [], 'admin')],
+                        'row_attr' => ['class' => 'col-12 col-lg-8'],
+                        'constraints' => [
+                            new Assert\Url(['message' => $this->translator->trans("Cette URL n'est pas valide.", [], 'admin')]),
+                        ],
+                    ]);
+                }
             }
 
             $builder->add('values', CollectionType::class, [

@@ -1,5 +1,7 @@
 {%- trans_default_domain 'front_default' -%}
 
+{%- import 'front/'~websiteTemplate~'/include/macros/product-pdf.html.twig' as productPdf -%}
+
 {# thumbnails or boostrap #}
 {%- set slideType = 'thumbnails' -%}
 
@@ -12,6 +14,7 @@
         fullSize: true,
         page: page,
         pageTitle: entity.asAgency ? entity.intl.title : (entity.intl.title ~ ' %location%'),
+        printUrl: productPdf.url(entity, entity.asAgency)|trim ?: null,
         template: websiteTemplate,
         thumbConfiguration: thumbConfigurationHeader
     } -%}

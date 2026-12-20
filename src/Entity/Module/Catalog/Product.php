@@ -107,6 +107,9 @@ class Product extends BaseEntity
     #[ORM\Column(type: Types::STRING, length: 50, nullable: true)]
     private ?string $menu = null;
 
+    #[ORM\Column(type: Types::STRING, length: 255, nullable: true)]
+    private ?string $pdfUrl = null;
+
     #[ORM\OneToOne(targetEntity: Layout::class, cascade: ['persist', 'remove'], fetch: 'EXTRA_LAZY')]
     #[ORM\JoinColumn(name: 'layout_id', referencedColumnName: 'id')]
     private ?Layout $layout = null;
@@ -305,6 +308,18 @@ class Product extends BaseEntity
     public function setMenu(?string $menu): static
     {
         $this->menu = $menu;
+
+        return $this;
+    }
+
+    public function getPdfUrl(): ?string
+    {
+        return $this->pdfUrl;
+    }
+
+    public function setPdfUrl(?string $pdfUrl): static
+    {
+        $this->pdfUrl = $pdfUrl;
 
         return $this;
     }

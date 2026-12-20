@@ -1,0 +1,21 @@
+{#- Priority: admin external URL > PDF in product medias > generated sheet. -#}
+{%- macro url(entity, asAgency) -%}
+    {%- if not asAgency -%}
+        {%- set external = entity.entity is defined and entity.entity and entity.entity.pdfUrl is defined ? entity.entity.pdfUrl : null -%}
+        {%- if external -%}
+            {{- external -}}
+        {%- else -%}
+            {%- set mediaPdf = null -%}
+            {%- for file in entity.files|default([]) -%}
+                {%- if not mediaPdf and file.path and file.media is defined and file.media and 'pdf' == file.media.extension|lower -%}
+                    {%- set mediaPdf = file.path -%}
+                {%- endif -%}
+            {%- endfor -%}
+            {%- if mediaPdf -%}
+                {{- asset(mediaPdf) -}}
+            {%- elseif entity.urlCode is defined and entity.urlCode -%}
+                {{- path('front_catalogproduct_print', {url: entity.urlCode}) -}}
+            {%- endif -%}
+        {%- endif -%}
+    {%- endif -%}
+{%- endmacro -%}
