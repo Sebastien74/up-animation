@@ -1,1 +1,52 @@
-{# Placeholder: no vendor rendering for this block type, the catalog interface renders it in actions/catalog/view/layout.html.twig #}
+{%- trans_default_domain 'front_default' -%}
+
+{%- set highlightsTitle = entity.intl.advendisingTitle is defined ? entity.intl.advendisingTitle : null -%}
+{%- set titleFirst = entity.intl.advendisingTitleFirst is defined ? entity.intl.advendisingTitleFirst : null -%}
+{%- set bodyFirst = entity.intl.advendisingFirst is defined ? entity.intl.advendisingFirst : null -%}
+{%- set titleSecond = entity.intl.advendisingTitleSecond is defined ? entity.intl.advendisingTitleSecond : null -%}
+{%- set bodySecond = entity.intl.advendisingSecond is defined ? entity.intl.advendisingSecond : null -%}
+{%- set titleThird = entity.intl.advendisingTitleThird is defined ? entity.intl.advendisingTitleThird : null -%}
+{%- set bodyThird = entity.intl.advendisingThird is defined ? entity.intl.advendisingThird : null -%}
+
+{%- set items = [] -%}
+{%- if titleFirst or bodyFirst -%}
+    {%- set items = items|merge([{title: titleFirst, body: bodyFirst, icon: 'icon-people-group'}]) -%}
+{%- endif -%}
+{%- if titleSecond or bodySecond -%}
+    {%- set items = items|merge([{title: titleSecond, body: bodySecond, icon: 'icon-star'}]) -%}
+{%- endif -%}
+{%- if titleThird or bodyThird -%}
+    {%- set items = items|merge([{title: titleThird, body: bodyThird, icon: 'icon-info'}]) -%}
+{%- endif -%}
+
+{%- if highlightsTitle or items|length -%}
+    <div class="highlights">
+        {%- if highlightsTitle -%}
+            <h2 class="title text-uppercase mb-4 mb-lg-5">{{ highlightsTitle|unescape|raw }}</h2>
+        {%- endif -%}
+        {%- if items|length -%}
+            <div class="row d-flex">
+                {%- for item in items -%}
+                    <div class="col-lg-{{ 12 // items|length }} my-3 my-lg-0">
+                        <div class="card shadow-sm radius bg-secondary h-100 px-3 py-2">
+                            {%- if item.title -%}
+                                <div class="card-header d-flex flex-column px-lg-4 pt-4 pb-0 mb-3 border-0">
+                                    <div class="inner d-flex align-items-center">
+                                        <span class="rounded-badge shadow d-flex align-items-center justify-content-center bg-white me-3 flex-shrink-0"><i class="{{ item.icon }} text-secondary" aria-hidden="true"></i></span>
+                                        <strong class="text-uppercase lh-1 text-white">{{ item.title|raw }}</strong>
+                                    </div>
+                                    <hr class="text-white">
+                                </div>
+                            {%- endif -%}
+                            {%- if item.body -%}
+                                <div class="card-body px-lg-4 pt-0 pb-4">
+                                    <div class="body">{{ item.body|raw }}</div>
+                                </div>
+                            {%- endif -%}
+                        </div>
+                    </div>
+                {%- endfor -%}
+            </div>
+        {%- endif -%}
+    </div>
+{%- endif -%}

@@ -1,1 +1,8 @@
-{# Placeholder: no vendor rendering for this block type, the catalog interface renders it in actions/catalog/view/layout.html.twig #}
+{%- trans_default_domain 'front_default' -%}
+
+{%- set secondaryMedia = entity.mediasWithoutMain is defined and entity.mediasWithoutMain ? entity.mediasWithoutMain|first : null -%}
+{%- set secondaryMedia = secondaryMedia ?: (entity.mainMedia is defined ? entity.mainMedia : null) -%}
+
+{%- if secondaryMedia -%}
+    <div class="masked-wrap-second">{{ secondaryMedia|file(thumbConfiguration is defined ? thumbConfiguration : {}) }}</div>
+{%- endif -%}

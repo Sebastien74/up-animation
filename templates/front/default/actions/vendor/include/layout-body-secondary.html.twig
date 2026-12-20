@@ -1,1 +1,11 @@
-{# Placeholder: no vendor rendering for this block type, the catalog interface renders it in actions/catalog/view/layout.html.twig #}
+{%- trans_default_domain 'front_default' -%}
+
+{%- set bodyTitleSecond = entity.intl.bodyTitleSecond is defined ? entity.intl.bodyTitleSecond : null -%}
+{%- set bodySecond = entity.intl.bodySecond is defined ? entity.intl.bodySecond : null -%}
+
+{%- if bodyTitleSecond -%}
+    <h2 class="title mb-4">{{ bodyTitleSecond|unescape|raw }}</h2>
+{%- endif -%}
+{%- if bodySecond -%}
+    <div class="body">{{ bodySecond|raw|nl2br }}</div>
+{%- endif -%}
